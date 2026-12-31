@@ -1,0 +1,215 @@
+/// The Gmail API: read the inbox as threads, open one, change labels, send.
+namespace bloodhuman
+
+pub const API: str = "https://gmail.googleapis.com/gmail/v1/users/me"
+const BATCH: str = "https://gmail.googleapis.com/batch/gmail/v1"
+pub const BATCH_SIZE: u64 = 50
+
+/// One message, ready to read.
+@derive(Eq)
+pub struct Letter {
+    from: str = ""
+    email: str = ""
+    /// Where the sender wants answers, when that is not `email`.
+    reply_to: str = ""
+    to: str = ""
+    cc: str = ""
+    ts: u32 = 0u32
+    text: str = ""
+    /// Where quoted history starts in `text`.
+    quote: u64 = 0
+    files: str = ""
+    message_id: str = ""
+    refs: str = ""
+    mine: bool = false
+}
+
+pub enum Fault { Offline, SignIn, Busy, Refused { why: str } }
+
+pub fn Fault.say(f: Fault) -> str {
+    match f {
+        .Offline => "You are offline. Changes will be sent when you are back."
+        .SignIn => "Google asks you to sign in again."
+        .Busy => "Gmail asked for a pause. Trying again soon."
+        .Refused { why } => "Gmail said no: ${why}"
+    }
+}
+
+fn hex_id(id: u64) -> str { let s: str = ""; std.text.push_hex_u64(mut s, id, 16); s }
+fn read_id(s: str) -> u64 { std.num.parse_u64_radix(s, 16) ?? 0 }
+
+fn check(r: Resp) -> Option<Fault> {
+    if r.status == 0 { return .Some(.Offline) }
+    if r.status >= 200 && r.status < 300 { return .None }
+    if r.status == 401 { return .Some(.SignIn) }
+    if r.status == 429 || r.status >= 500 || (r.status == 403 && (r.body.contains("ateLimitExceeded"))) { return .Some(.Busy) }
+    .Some(.Refused { why: "error ${r.status}" })
+}
+
+pub fn whoami(token: str) -> Result<str, Fault> needs { Wire } {
+    let r = Wire.call(Req { url: "${API}/profile", bearer: token.clone() })
+    if check(r) is .Some(f) { return .Err(f) }
+    .Ok(word(r.body, "emailAddress"))
+}
+
+/// The ids and history numbers of a page of threads, and the token of the next page.
+pub fn list_page(token: str, query: str, page: str) -> Result<(Vec<(u64, u64)>, str), Fault> needs { Wire } {
+    let url = "${API}/threads?fields=threads(id,historyId),nextPageToken&${query}"
+    if page.len > 0 { url.push("&pageToken="); push_escaped(mut url, page) }
+    let r = Wire.call(Req { url, bearer: token.clone() })
+    if check(r) is .Some(f) { return .Err(f) }
+    if !r.body.trim().starts_with("{") { return .Err(.Refused { why: "an answer BloodHuman cannot read" }) }
+    let ids: Vec<(u64, u64)> = []
+    let list = field(r.body, "threads")
+    for at in items(list) { let t = list[at.a..at.b]; ids.push((read_id(word(t, "id")), number(t, "historyId"))) }
+    .Ok((ids, word(r.body, "nextPageToken")))
+}
+
+/// Fetch up to `BATCH_SIZE` threads, headers only, in one request. The second list holds the ids
+/// Gmail was too busy to answer.
+pub fn fetch(token: str, ids: [u64], rules: Vec<Rule>) -> Result<(Vec<Thread>, Vec<u64>), Fault> needs { Wire } {
+    let body: str = ""
+    for id in ids {
+        body.push("--bloodhuman\r\nContent-Type: application/http\r\n\r\nGET /gmail/v1/users/me/threads/${hex_id(id)}?format=metadata&metadataHeaders=From&metadataHeaders=To&metadataHeaders=Subject&metadataHeaders=List-Unsubscribe&metadataHeaders=List-Id&fields=id,historyId,messages(id,labelIds,snippet,internalDate,payload/headers)\r\n\r\n")
+    }
+    body.push("--bloodhuman--\r\n")
+    let r = Wire.call(Req { method: "POST", url: BATCH, bearer: token.clone(), kind: "multipart/mixed; boundary=bloodhuman", body })
+    if check(r) is .Some(f) { return .Err(f) }
+    let out: Vec<Thread> = []
+    let again: Vec<u64> = []
+    let answers = batch_parts(r.body)
+    for i in 0..answers.len() {
+        let (status, json) = answers[i]
+        if status == 200 {
+            if summary(json, rules) is .Some(t) { out.push(t) }
+        } else if (status == 429 || status == 403 || status >= 500) && i < ids.len() { again.push(ids[i]) }
+    }
+    .Ok((out, again))
+}
+
+/// Split a batch answer into the status and body of each part.
+fn batch_parts(body: str) -> Vec<(u64, str)> {
+    let out: Vec<(u64, str)> = []
+    let .Some(nl) = seek(body, "\n") else { return out }
+    let mark = body[0..nl].trim()
+    if !mark.starts_with("--") { return out }
+    for part in std.text.split(body, mark) {
+        let .Some(h) = seek(part, "HTTP/1.1 ") else { continue }
+        let status = std.num.parse_u64(clip(part[h + 9..part.len], 3)) ?? 0
+        let json = if seek(part[h..part.len], "\r\n\r\n") is .Some(e) { part[h + e + 4..part.len].trim().clone() }
+            else if seek(part[h..part.len], "\n\n") is .Some(e) { part[h + e + 2..part.len].trim().clone() }
+            else { "" }
+        out.push((status, json))
+    }
+    out
+}
+
+fn number(t: str, key: str) -> u64 { std.num.parse_u64(word(t, key)) ?? 0 }
+
+/// The header `name` of the message `m`.
+fn head(m: str, name: str) -> str {
+    let all = field(field(m, "payload"), "headers")
+    for at in items(all) { let h = all[at.a..at.b]; if small(word(h, "name")) == name { return word(h, "value") } }
+    ""
+}
+fn seconds(m: str) -> u32 { (number(m, "internalDate") / 1000).to_u32() }
+fn labels(m: str) -> str { field(m, "labelIds").to_owned() }
+fn labeled(l: str, label: str) -> bool { l.contains("\"${label}\"") }
+
+/// One row for the list. `.None` for a thread with nothing but drafts, spam or trash.
+fn summary(c: str, rules: Vec<Rule>) -> Option<Thread> {
+    let last: Option<u64> = .None
+    let first: Option<u64> = .None
+    let other: Option<u64> = .None
+    let t = Thread { id: read_id(word(c, "id")), hist: number(c, "historyId"), count: 0u8 }
+    let all = field(c, "messages")
+    let mail = items(all)
+    for i in 0..mail.len() {
+        let m = labels(all[mail[i].a..mail[i].b])
+        if labeled(m, "DRAFT") || labeled(m, "TRASH") || labeled(m, "SPAM") { continue }
+        if first is .None { first = .Some(i) }
+        last = .Some(i)
+        if !labeled(m, "SENT") { other = .Some(i) }
+        if t.count < 255u8 { t.count += 1u8 }
+        if labeled(m, "UNREAD") { t.flags = t.flags | UNREAD }
+        if labeled(m, "STARRED") { t.flags = t.flags | STARRED }
+        if labeled(m, "INBOX") { t.flags = t.flags | INBOX }
+    }
+    let newest = all[mail[last?].a..mail[last?].b]
+    t.ts = seconds(newest)
+    t.snippet = unescape(word(newest, "snippet"))
+    t.subject = head(all[mail[first?].a..mail[first?].b], "subject")
+    let at = mail[other ?? last?]
+    let shown = all[at.a..at.b]
+    let who = head(shown, if other is .Some(_) { "from" } else { "to" })
+    t.name = name_of(who)
+    t.email = address_of(who)
+    let l = labels(shown)
+    t.split = sort_split(Facts {
+        email: t.email.clone(), subject: t.subject.clone(), important: labeled(l, "IMPORTANT")
+        promo: labeled(l, "CATEGORY_PROMOTIONS") || labeled(l, "CATEGORY_FORUMS"), social: labeled(l, "CATEGORY_SOCIAL")
+        updates: labeled(l, "CATEGORY_UPDATES"), list: head(shown, "list-unsubscribe").len > 0 || head(shown, "list-id").len > 0
+    }, rules)
+    .Some(t)
+}
+
+/// Every message of a thread, oldest first.
+pub fn open_thread(token: str, id: u64) -> Result<Vec<Letter>, Fault> needs { Wire } {
+    let r = Wire.call(Req { url: "${API}/threads/${hex_id(id)}?format=full", bearer: token.clone() })
+    if check(r) is .Some(f) { return .Err(f) }
+    let all = field(r.body, "messages")
+    let mail = items(all)
+    if mail.len() == 0 { return .Err(.Refused { why: "a message BloodHuman cannot read" }) }
+    let out: Vec<Letter> = []
+    for at in mail {
+        let m = all[at.a..at.b]
+        let l = labels(m)
+        if labeled(l, "DRAFT") || labeled(l, "TRASH") { continue }
+        let from = head(m, "from")
+        let found = Found {}
+        collect(field(m, "payload"), mut found, 0)
+        let text = if found.plain.trim().len > 0 { plain_text(found.plain) } else { html_text(found.html) }
+        let quote = quote_start(text)
+        out.push(Letter {
+            from: name_of(from), email: address_of(from), reply_to: head(m, "reply-to"), to: head(m, "to"), cc: head(m, "cc"), ts: seconds(m), text, quote
+            files: found.files, message_id: head(m, "message-id"), refs: head(m, "references"), mine: labeled(l, "SENT")
+        })
+    }
+    .Ok(out)
+}
+
+struct Found { plain: str = "", html: str = "", files: str = "" }
+
+/// Gather the readable text and the file names of a part and everything in it.
+fn collect(p: str, mut out: Found, depth: u64) {
+    if depth > 20 { return }
+    let file = word(p, "filename")
+    if file.len > 0 {
+        if out.files.len > 0 { out.files.push(", ") }
+        out.files.push(file)
+        return
+    }
+    let kind = word(p, "mimeType")
+    if kind == "text/plain" || kind == "text/html" {
+        let raw: Option<Vec<u8>> = try std.enc.base64_decode_vec_with(std.bytes.of_str(word(field(p, "body"), "data")), .Url, .Lenient)
+        if raw is .Some(bytes) {
+            let text = std.text.from_utf8_lossy(bytes)
+            if kind == "text/plain" { out.plain.push(text) } else { out.html.push(text) }
+        }
+    }
+    let parts = field(p, "parts")
+    for at in items(parts) { collect(parts[at.a..at.b], mut out, depth + 1) }
+}
+
+pub fn change(token: str, op: Op) -> Option<Fault> needs { Wire } {
+    let (path, body) = op.kind.request()
+    let kind = if body.len > 0 { "application/json" } else { "" }
+    check(Wire.call(Req { method: "POST", url: "${API}/threads/${hex_id(op.id)}/${path}", bearer: token.clone(), kind, body }))
+}
+
+pub fn send(token: str, m: Outgoing) -> Option<Fault> needs { Wire } {
+    let raw = std.enc.base64_str(std.bytes.of_str(m.build()), .Url)
+    // Neither the encoded mail nor an id can hold anything JSON would need escaped.
+    let body = "{\"raw\":\"${raw}\"${if m.thread == 0 { "" } else { ",\"threadId\":\"${hex_id(m.thread)}\"" }}}"
+    check(Wire.call(Req { method: "POST", url: "${API}/messages/send", bearer: token.clone(), kind: "application/json", body }))
+}

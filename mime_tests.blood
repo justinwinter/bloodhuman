@@ -1,0 +1,52 @@
+namespace bloodhuman
+
+test "html becomes readable text" {
+    let h = "<html><head><title>x</title><style>p{color:red}</style></head><body><p>Hi&nbsp;Ada,</p><p>Two   words &amp; more<br>next</p><ul><li>one</li><li>two</li></ul><script>bad()</script></body></html>"
+    assert html_text(h) == "Hi Ada,\n\nTwo words & more\nnext\n\n• one\n\n• two"
+    assert html_text("a &#8217; b &#x41; &bogus; &") == "a ’ b A &bogus; &"
+    assert html_text("<p>unclosed <b") == "unclosed"
+    assert html_text("<!-- hidden -->shown") == "shown"
+    assert html_text("") == ""
+}
+
+test "quotes fold" {
+    let t = "Sounds good.\n\nOn Mon, Ada wrote:\n> hi"
+    assert t[0..quote_start(t)] == "Sounds good.\n\n"
+    assert quote_start("no quote") == 8
+}
+
+test "a subject or address cannot add a header" {
+    let m = Outgoing { to: "a@b.co\r\nBcc: evil@x.co", subject: "hi\r\nBcc: evil@x.co", body: "x" }
+    let raw = m.build()
+    assert !raw.contains("\nBcc:")
+}
+
+test "non-ascii subject and body" {
+    let m = Outgoing { to: "Zoë <z@b.co>, a@b.co", subject: "Café ☕", body: "héllo\nworld", reply_id: "<1@x>", refs: "<0@x>" }
+    let raw = m.build()
+    assert raw.contains("Subject: =?UTF-8?B?Q2Fmw6kg4piV?=\r\n")
+    assert raw.contains("<z@b.co>, a@b.co\r\n")
+    assert raw.contains("In-Reply-To: <1@x>\r\nReferences: <0@x> <1@x>\r\n")
+    assert raw.contains("aMOpbGxvCndvcmxk\r\n")
+}
+
+test "addresses" {
+    assert address_of("\"Lovelace, Ada\" <ada@x.co>") == "ada@x.co"
+    assert name_of("\"Ada L\" <ada@x.co>") == "Ada L"
+    assert name_of("ada@x.co") == "ada"
+    assert good_recipients("ada@x.co, Bob <b@y.org>")
+    assert !good_recipients("ada") && !good_recipients("") && !good_recipients("ada@x.co, bob") && !good_recipients("a b@x.co")
+}
+
+test "splits" {
+    let none: Vec<Rule> = []
+    assert sort_split(Facts { email: "ada@x.co" }, none) == .Important
+    assert sort_split(Facts { email: "news@x.co", list: true }, none) == .Newsletters
+    assert sort_split(Facts { email: "news@x.co", list: true, important: true }, none) == .Important
+    assert sort_split(Facts { email: "no-reply@x.co" }, none) == .Other
+    assert sort_split(Facts { email: "a@x.co", updates: true }, none) == .Other
+    let rules = parse_rules("# mine\nimportant @x.co\nother ada@y.co\nbogus z\n")
+    assert rules.len() == 2
+    assert sort_split(Facts { email: "News@X.co", list: true }, rules) == .Important
+    assert sort_split(Facts { email: "ada@y.co" }, rules) == .Other
+}

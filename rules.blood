@@ -1,0 +1,45 @@
+/// Which split a thread belongs to. Plain rules over the headers and Gmail's own labels.
+namespace bloodhuman
+
+/// What the rules look at: Gmail's labels and the headers of the newest message.
+pub struct Facts {
+    email: str = ""
+    subject: str = ""
+    important: bool = false
+    promo: bool = false
+    social: bool = false
+    updates: bool = false
+    list: bool = false
+}
+
+/// One line of `~/.bloodhuman/splits`, such as `important @acme.com` or `other notifications@github.com`.
+pub struct Rule { split: Split, pattern: str }
+
+pub fn parse_rules(text: str) -> Vec<Rule> {
+    let out: Vec<Rule> = []
+    for raw in std.text.split(text, "\n") {
+        let line = small(raw.trim())
+        let .Some(sp) = seek(line, " ") else { continue }
+        let split = match line[0..sp] { "important" => Split.Important, "newsletters" => Split.Newsletters, "other" => Split.Other, _ => continue }
+        let pattern = line[sp..line.len].trim().clone()
+        if pattern.len > 0 { out.push(Rule { split, pattern }) }
+    }
+    out
+}
+
+const ROBOTS: [str; 9] = ["noreply", "no-reply", "donotreply", "do-not-reply", "notification", "mailer-daemon", "alerts@", "receipts@", "billing@"]
+
+pub fn sort_split(f: Facts, rules: Vec<Rule>) -> Split {
+    let email = small(f.email)
+    for r in rules {
+        let hit = if r.pattern.contains("@") && !r.pattern.starts_with("@") { email == r.pattern } else { email.ends_with(r.pattern) }
+        if hit { return r.split }
+    }
+    if f.promo || (f.list && !f.important && !f.social) { return .Newsletters }
+    if f.social || f.updates { return .Other }
+    if f.important { return .Important }
+    for r in ROBOTS { if email.contains(r) { return .Other } }
+    .Important
+}
+
+pub fn read_rules(dir: str) -> Vec<Rule> needs { std.sys.Fs } { parse_rules(std.sys.Fs.read_text("${dir}/splits") ?? "") }

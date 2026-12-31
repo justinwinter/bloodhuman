@@ -1,0 +1,256 @@
+/// Mail bodies: turn HTML into readable text, and build the message Gmail sends.
+namespace bloodhuman
+
+const VOID: [str; 4] = ["style", "script", "head", "title"]
+const BLOCKS: [str; 15] = ["p", "div", "br", "tr", "li", "h1", "h2", "h3", "h4", "table", "ul", "ol", "blockquote", "hr", "section"]
+
+/// Where `needle` first is in `t`.
+pub fn seek(t: str, needle: str) -> Option<u64> { try t.find(needle) }
+
+fn tag_name(html: str, at: u64) -> str {
+    let b = std.bytes.of_str(html)
+    let i = at
+    while i < b.len() && ((b[i] >= 'a' && b[i] <= 'z') || (b[i] >= 'A' && b[i] <= 'Z') || (b[i] >= '0' && b[i] <= '9')) { i += 1 }
+    small(html[at..i])
+}
+
+fn entity(name: str) -> Option<str> {
+    match name {
+        "amp" => .Some("&"), "lt" => .Some("<"), "gt" => .Some(">"), "quot" => .Some("\""), "apos" => .Some("'")
+        "nbsp" => .Some(" "), "ndash" => .Some("–"), "mdash" => .Some("—"), "hellip" => .Some("…"), "bull" => .Some("•")
+        "lsquo" => .Some("‘"), "rsquo" => .Some("’"), "ldquo" => .Some("“"), "rdquo" => .Some("”"), "copy" => .Some("©")
+        "reg" => .Some("®"), "trade" => .Some("™"), "middot" => .Some("·"), "zwnj" => .Some(""), "zwj" => .Some(""), "shy" => .Some("")
+        "euro" => .Some("€"), "pound" => .Some("£")
+        _ => {
+            if !name.starts_with("#") { return .None }
+            let hex = name.starts_with("#x") || name.starts_with("#X")
+            let parsed: Option<u64> = if hex { try std.num.parse_u64_radix(name[2..name.len], 16) } else { try std.num.parse_u64(name[1..name.len]) }
+            let n = parsed?
+            // Invisible padding that newsletters use to control the preview line.
+            if n == 847 || n == 173 || n == 8203 || n == 8204 || n == 8205 || n == 65279 { return .Some("") }
+            if n == 160 { return .Some(" ") }
+            if n < 32 || n > 0x10FFFF || (n >= 0xD800 && n < 0xE000) { return .None }
+            let s: str = ""
+            s.push_char(std.text.Char.check(n.to_u32())?)
+            .Some(move s)
+        }
+    }
+}
+
+/// Decode the entities in a run of text. Gmail sends snippets this way too.
+pub fn unescape(t: str) -> str {
+    let out: str = ""
+    let at: u64 = 0
+    while at < t.len {
+        let .Some(rel) = seek(t[at..t.len], "&") else { break }
+        let amp = at + rel
+        out.push(t[at..amp])
+        let end = seek(t[amp..clip_at(t, amp + 12)], ";")
+        if end is .Some(e) {
+            if entity(t[amp + 1..amp + e]) is .Some(s) {
+                out.push(s)
+                at = amp + e + 1
+                continue
+            }
+        }
+        out.push("&")
+        at = amp + 1
+    }
+    out.push(t[at..t.len])
+    out
+}
+
+fn clip_at(t: str, end: u64) -> u64 {
+    if end >= t.len { return t.len }
+    clip(t, end).len
+}
+
+/// Readable text of an HTML body: no tags, styles or scripts, one blank line between paragraphs.
+pub fn html_text(html: str) -> str {
+    let raw: str = ""
+    let at: u64 = 0
+    while at < html.len {
+        let .Some(rel) = seek(html[at..html.len], "<") else { break }
+        let open = at + rel
+        raw.push(html[at..open])
+        if html[open..html.len].starts_with("<!--") {
+            at = if seek(html[open..html.len], "-->") is .Some(e) { open + e + 3 } else { html.len }
+            continue
+        }
+        let closing = open + 1 < html.len && std.bytes.of_str(html)[open + 1] == '/'
+        let name = tag_name(html, if closing { open + 2 } else { open + 1 })
+        let .Some(gt) = seek(html[open..html.len], ">") else { at = html.len; break }
+        at = open + gt + 1
+        if name.len == 0 { continue }
+        if !closing {
+            for skip in VOID {
+                if name == skip { at = past_close(html, at, skip) }
+            }
+        }
+        for block in BLOCKS { if name == block { raw.push("\u{1}"); break } }
+        if name == "li" && !closing { raw.push("• ") }
+        if name == "td" { raw.push(" ") }
+    }
+    if at < html.len { raw.push(html[at..html.len]) }
+    tidy(unescape(raw), true)
+}
+
+/// The position after `</name>`, or the end of the text.
+fn past_close(html: str, from: u64, name: str) -> u64 {
+    let at = from
+    while at < html.len {
+        let .Some(rel) = seek(html[at..html.len], "</") else { return html.len }
+        let open = at + rel + 2
+        if tag_name(html, open) == name {
+            return if seek(html[open..html.len], ">") is .Some(e) { open + e + 1 } else { html.len }
+        }
+        at = open
+    }
+    html.len
+}
+
+/// Collapse spaces, and never leave more than one blank line. In HTML a newline is only a space and
+/// `\x01` marks a block edge.
+fn tidy(t: str, html: bool) -> str {
+    let out: str = ""
+    let breaks: u64 = 0
+    let space = false
+    for ch in t.chars() {
+        let edge = if html { ch == 1u32 } else { ch == '\n' }
+        if edge { breaks += 1; space = false; continue }
+        if ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r' || ch == 160u32 { space = true; continue }
+        if ch < 32u32 || ch == 847u32 || ch == 173u32 || (ch >= 8203u32 && ch <= 8207u32) || ch == 65279u32 { continue }
+        if breaks > 0 && out.len > 0 { out.push(if breaks > 1 { "\n\n" } else { "\n" }) } else if space && out.len > 0 { out.push(" ") }
+        breaks = 0
+        space = false
+        out.push_char(ch)
+    }
+    out
+}
+
+/// A plain-text body, with its own line breaks kept.
+pub fn plain_text(t: str) -> str { tidy(t, false) }
+
+/// Where the quoted history starts, so the reader can fold it. The whole length when there is none.
+pub fn quote_start(t: str) -> u64 {
+    let at: u64 = 0
+    while at < t.len {
+        let end = if seek(t[at..t.len], "\n") is .Some(e) { at + e } else { t.len }
+        let line = t[at..end]
+        let intro = line.starts_with("On ") && (line.ends_with("wrote:") || t[at..clip_at(t, at + 240)].contains("wrote:\n"))
+        if at > 0 && (intro || line.starts_with(">") || line.starts_with("-----Original Message") || line.starts_with("---------- Forwarded")) {
+            return at
+        }
+        at = end + 1
+    }
+    t.len
+}
+
+/// A message to send. An empty `thread` starts a new conversation.
+@derive(Eq)
+pub struct Outgoing {
+    to: str = ""
+    cc: str = ""
+    subject: str = ""
+    body: str = ""
+    thread: u64 = 0
+    reply_id: str = ""
+    refs: str = ""
+}
+
+/// A header value on one line, so nothing typed or received can add a header of its own.
+fn one_line(t: str) -> str {
+    let out: str = ""
+    for c in t.chars() { if c >= 32u32 && c != 127u32 { out.push_char(c) } else { out.push(" ") } }
+    out.trim().clone()
+}
+
+fn is_ascii(t: str) -> bool {
+    for b in std.bytes.of_str(t) { if b >= 128u8 { return false } }
+    true
+}
+
+/// RFC 2047: encoded words of at most 45 bytes each, split between characters.
+fn header_word(t: str) -> str {
+    if is_ascii(t) { return t.clone() }
+    let out: str = ""
+    let at: u64 = 0
+    while at < t.len {
+        let end = clip_at(t, at + 45)
+        if at > 0 { out.push("\r\n ") }
+        out.push("=?UTF-8?B?")
+        out.push(std.enc.base64_str(std.bytes.of_str(t[at..end]), .Standard))
+        out.push("?=")
+        at = end
+    }
+    out
+}
+
+/// Encode only the names of an address list; the addresses must stay as they are.
+fn address_list(t: str) -> str {
+    let out: str = ""
+    for part in std.text.split(one_line(t), ",") {
+        let p = part.trim()
+        if p.len == 0 { continue }
+        if out.len > 0 { out.push(", ") }
+        if seek(p, "<") is .Some(lt) {
+            let name = p[0..lt].trim()
+            if name.len > 0 { out.push(header_word(name)); out.push(" ") }
+            out.push(p[lt..p.len])
+        } else { out.push(p) }
+    }
+    out
+}
+
+/// The RFC 5322 message, with the body in base64 so no line is ever too long.
+pub fn Outgoing.build(m: Outgoing) -> str {
+    let out: str = ""
+    out.push("To: ${address_list(m.to)}\r\n")
+    if m.cc.trim().len > 0 { out.push("Cc: ${address_list(m.cc)}\r\n") }
+    out.push("Subject: ${header_word(one_line(m.subject))}\r\n")
+    if m.reply_id.len > 0 {
+        out.push("In-Reply-To: ${one_line(m.reply_id)}\r\n")
+        out.push("References: ${one_line("${m.refs} ${m.reply_id}")}\r\n")
+    }
+    out.push("MIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n")
+    let b64 = std.enc.base64_str(std.bytes.of_str(m.body), .Standard)
+    let at: u64 = 0
+    while at < b64.len {
+        let end = std.num.min(at + 76, b64.len)
+        out.push(b64[at..end])
+        out.push("\r\n")
+        at = end
+    }
+    out
+}
+
+/// The address inside `Name <a@b>`, or the text itself.
+pub fn address_of(t: str) -> str {
+    if seek(t, "<") is .Some(lt) {
+        if seek(t[lt..t.len], ">") is .Some(gt) { return t[lt + 1..lt + gt].trim().clone() }
+    }
+    t.trim().clone()
+}
+
+/// The name inside `"Name" <a@b>`, or the part of the address before the `@`.
+pub fn name_of(t: str) -> str {
+    if seek(t, "<") is .Some(lt) {
+        let n = t[0..lt].trim().trim_matches("\"")
+        if n.len > 0 { return n.clone() }
+    }
+    let a = address_of(t)
+    if seek(a, "@") is .Some(i) { a[0..i].clone() } else { move a }
+}
+
+/// Whether every recipient looks like an address, so a typo is caught before it is sent.
+pub fn good_recipients(t: str) -> bool {
+    let n: u64 = 0
+    for part in std.text.split(t, ",") {
+        if part.trim().len == 0 { continue }
+        let a = address_of(part)
+        let .Some(i) = seek(a, "@") else { return false }
+        if i == 0 || !a[i + 1..a.len].contains(".") || a.contains(" ") || a.ends_with(".") { return false }
+        n += 1
+    }
+    n > 0
+}

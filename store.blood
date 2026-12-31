@@ -1,0 +1,274 @@
+/// The mailbox in memory: one 40-byte row per thread and one shared string for all their text.
+namespace bloodhuman
+
+pub const UNREAD: u16 = 1u16
+pub const STARRED: u16 = 2u16
+pub const INBOX: u16 = 4u16
+/// A snooze that has ended: the thread sorts by the time it came back.
+pub const WOKE: u16 = 16u16
+
+/// One thread. Its sender, address, subject and snippet sit back to back in `Store.text` at `at`.
+@derive(Copy, Eq)
+pub struct Row {
+    id: u64
+    hist: u64
+    ts: u32
+    snooze: u32 = 0u32
+    at: u32 = 0u32
+    subject: u16 = 0u16
+    snippet: u16 = 0u16
+    flags: u16 = 0u16
+    name: u8 = 0u8
+    email: u8 = 0u8
+    count: u8 = 1u8
+    split: Split = .Important
+}
+
+@derive(Copy, Eq, Show) @repr(u8)
+pub enum Split { Important, Newsletters, Other }
+
+/// What the network hands over for one thread.
+@derive(Eq)
+pub struct Thread {
+    id: u64
+    hist: u64 = 0
+    ts: u32 = 0u32
+    flags: u16 = 0u16
+    count: u8 = 1u8
+    split: Split = .Important
+    name: str = ""
+    email: str = ""
+    subject: str = ""
+    snippet: str = ""
+}
+
+pub struct Store {
+    rows: Vec<Row> = []
+    text: str = ""
+    /// Bytes of `text` no row points at any more.
+    dead: u64 = 0
+}
+
+pub fn Row.has(r: Row, flag: u16) -> bool { r.flags & flag != 0u16 }
+pub fn Row.set(mut r: Row, flag: u16, on: bool) { r.flags = if on { r.flags | flag } else { r.flags & ~flag } }
+/// Snoozed and not due yet.
+pub fn Row.asleep(r: Row) -> bool { r.snooze != 0u32 && !r.has(WOKE) }
+/// What the list sorts by and shows.
+pub fn Row.when(r: Row) -> u32 { if r.has(WOKE) { std.num.max(r.ts, r.snooze) } else { r.ts } }
+fn Row.size(r: Row) -> u64 { r.name.to_u64() + r.email.to_u64() + r.subject.to_u64() + r.snippet.to_u64() }
+
+pub fn Store.name(s: Store, r: Row) -> view str { let a = r.at.to_u64(); s.text[a..a + r.name.to_u64()] }
+pub fn Store.email(s: Store, r: Row) -> view str {
+    let a = r.at.to_u64() + r.name.to_u64()
+    s.text[a..a + r.email.to_u64()]
+}
+pub fn Store.subject(s: Store, r: Row) -> view str {
+    let a = r.at.to_u64() + r.name.to_u64() + r.email.to_u64()
+    s.text[a..a + r.subject.to_u64()]
+}
+pub fn Store.snippet(s: Store, r: Row) -> view str {
+    let a = r.at.to_u64() + r.name.to_u64() + r.email.to_u64() + r.subject.to_u64()
+    s.text[a..a + r.snippet.to_u64()]
+}
+
+pub fn Store.find(s: Store, id: u64) -> Option<u64> {
+    for i in 0..s.rows.len() { if s.rows[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// Cut `t` to at most `max` bytes, never inside a character.
+pub fn clip(t: str, max: u64) -> view str {
+    if t.len <= max { return t[0..t.len] }
+    let n = max
+    while n > 0 && std.bytes.of_str(t)[n] & 0xC0u8 == 0x80u8 { n -= 1 }
+    t[0..n]
+}
+
+/// Add a thread or replace what is known about it, keeping rows newest first. A snooze survives.
+pub fn Store.put(mut s: Store, t: Thread) {
+    let name = clip(t.name, 60)
+    let email = clip(t.email, 250)
+    let subject = clip(t.subject, 300)
+    let snippet = clip(t.snippet, 200)
+    let row = Row {
+        id: t.id, hist: t.hist, ts: t.ts, flags: t.flags, count: t.count, split: t.split
+        at: s.text.len.to_u32()
+        name: name.len.to_u8(), email: email.len.to_u8(), subject: subject.len.to_u16(), snippet: snippet.len.to_u16()
+    }
+    s.text.push(name)
+    s.text.push(email)
+    s.text.push(subject)
+    s.text.push(snippet)
+    if s.find(t.id) is .Some(i) {
+        let old = s.rows[i]
+        // A reply ends a snooze.
+        if !old.asleep() || row.ts <= old.ts { row.snooze = old.snooze; row.set(WOKE, old.has(WOKE)) }
+        s.dead += s.rows[i].size()
+        let _ = try s.rows.remove(i)
+    }
+    s.place(row)
+    if s.dead > 65536 && s.dead * 2 > s.text.len { s.pack() }
+}
+
+fn Store.place(mut s: Store, row: Row) {
+    let lo: u64 = 0
+    let hi = s.rows.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if s.rows[mid].when() > row.when() { lo = mid + 1 } else { hi = mid }
+    }
+    let _ = try s.rows.insert(lo, row)
+}
+
+/// End a snooze: the thread goes back on top.
+pub fn Store.wake(mut s: Store, id: u64) {
+    let .Some(i) = s.find(id) else { return }
+    let row = s.rows[i]
+    row.set(WOKE, true)
+    let _ = try s.rows.remove(i)
+    s.place(row)
+}
+
+/// Forget the oldest threads that left the inbox, beyond `most` of them.
+pub fn Store.prune(mut s: Store, most: u64) {
+    let kept: u64 = 0
+    let i: u64 = 0
+    while i < s.rows.len() {
+        let r = s.rows[i]
+        if !r.has(INBOX) && !r.asleep() { kept += 1; if kept > most { s.drop_row(i); continue } }
+        i += 1
+    }
+}
+
+pub fn Store.drop_row(mut s: Store, i: u64) {
+    s.dead += s.rows[i].size()
+    let _ = try s.rows.remove(i)
+}
+
+/// Rewrite the text without the dead bytes.
+pub fn Store.pack(mut s: Store) {
+    let out: str = ""
+    std.text.reserve(mut out, s.text.len - s.dead)
+    for i in 0..s.rows.len() {
+        let a = s.rows[i].at.to_u64()
+        let n = s.rows[i].size()
+        s.rows[i].at = out.len.to_u32()
+        out.push(s.text[a..a + n])
+    }
+    s.text = move out
+    s.dead = 0
+}
+
+/// Whether `hay` holds the lowercase `needle`, ignoring ASCII case.
+pub fn holds(hay: [u8], needle: [u8]) -> bool {
+    if needle.len == 0 { return true }
+    if hay.len < needle.len { return false }
+    let first = needle[0]
+    for i in 0..(hay.len - needle.len + 1) {
+        if std.text.ascii_lower(hay[i]) != first { continue }
+        let j: u64 = 1
+        while j < needle.len && std.text.ascii_lower(hay[i + j]) == needle[j] { j += 1 }
+        if j == needle.len { return true }
+    }
+    false
+}
+
+/// What the list shows: one split, or every thread that has all the words of a search.
+pub fn Store.pick(s: Store, split: Split, query: str, mut out: Vec<u32>) {
+    out.clear()
+    let words: Vec<str> = []
+    for w in std.text.split(small(query), " ") { if w.len > 0 { words.push(w.clone()) } }
+    for i in 0..s.rows.len() {
+        let r = s.rows[i]
+        if words.len() == 0 {
+            if r.has(INBOX) && !r.asleep() && r.split == split { out.push(i.to_u32()) }
+        } else {
+            let a = r.at.to_u64()
+            let hay = std.bytes.of_str(s.text)[a..a + r.size()]
+            let all = true
+            for w in words { if !holds(hay, std.bytes.of_str(w)) { all = false; break } }
+            if all { out.push(i.to_u32()) }
+        }
+    }
+}
+
+/// How many unread threads each split holds.
+pub fn Store.unread(s: Store) -> [u64; 3] {
+    let n: [u64; 3] = [0, 0, 0]
+    for r in s.rows {
+        if r.has(INBOX) && r.has(UNREAD) && !r.asleep() {
+            match r.split { .Important => n[0] += 1, .Newsletters => n[1] += 1, .Other => n[2] += 1 }
+        }
+    }
+    n
+}
+
+const MAGIC: u32 = 0x314B5053u32
+
+/// The cache file: a header, the rows, the text, then the changes Gmail has not confirmed.
+pub fn Store.save(mut s: Store, ops: Vec<Op>) -> Vec<u8> {
+    s.pack()
+    let out: Vec<u8> = Vec.with_capacity<u8>(16 + s.rows.len() * 40 + s.text.len)
+    out.push_u32_le(MAGIC)
+    out.push_u32_le(s.rows.len().to_u32())
+    out.push_u32_le(s.text.len.to_u32())
+    out.push_u32_le(ops.len().to_u32())
+    for r in s.rows {
+        out.push_u64_le(r.id)
+        out.push_u64_le(r.hist)
+        out.push_u32_le(r.ts)
+        out.push_u32_le(r.snooze)
+        out.push_u32_le(r.at)
+        out.push_u16_le(r.subject)
+        out.push_u16_le(r.snippet)
+        out.push_u16_le(r.flags)
+        out.push(r.name)
+        out.push(r.email)
+        out.push(r.count)
+        out.push(match r.split { .Important => 0u8, .Newsletters => 1u8, .Other => 2u8 })
+    }
+    out.push_bytes(std.bytes.of_str(s.text))
+    for op in ops {
+        out.push_u64_le(op.id)
+        out.push(op.kind.code())
+    }
+    out
+}
+
+/// Read a cache back. `.None` when it is damaged or from another version; the mail is on Gmail.
+pub fn Store.load(data: [u8]) -> Option<(Store, Vec<Op>)> {
+    let r = std.bytes.Reader.new(data)
+    if r.u32_le()? != MAGIC { return .None }
+    let rows = r.u32_le()?.to_u64()
+    let text = r.u32_le()?.to_u64()
+    let count = r.u32_le()?.to_u64()
+    if rows * 38 + text + count * 9 != r.remaining() { return .None }
+    let s = Store {}
+    for _ in 0..rows {
+        let id = r.u64_le()?
+        let hist = r.u64_le()?
+        let ts = r.u32_le()?
+        let snooze = r.u32_le()?
+        let at = r.u32_le()?
+        let subject = r.u16_le()?
+        let snippet = r.u16_le()?
+        let flags = r.u16_le()?
+        let name = r.u8()?
+        let email = r.u8()?
+        let n = r.u8()?
+        let split = match r.u8()? { 0u8 => Split.Important, 1u8 => Split.Newsletters, _ => Split.Other }
+        let row = Row { id, hist, ts, snooze, at, subject, snippet, flags, name, email, count: n, split }
+        if at.to_u64() + row.size() > text { return .None }
+        s.rows.push(row)
+    }
+    let raw = r.take(text)?
+    let .Ok(t) = (try std.bytes.to_str(raw)) else { return .None }
+    s.text = move t
+    let ops: Vec<Op> = []
+    for _ in 0..count {
+        let id = r.u64_le()?
+        let kind = Kind.from_code(r.u8()?)?
+        ops.push(Op { id, kind })
+    }
+    .Some((move s, move ops))
+}

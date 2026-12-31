@@ -1,0 +1,61 @@
+namespace bloodhuman
+
+/// A tiny Gmail: answers by address, and echoes what was asked in the refusals.
+layer Wire.Fake: Wire {
+    fn call(req: Req) -> Resp {
+        if req.bearer != "good" { return Resp { status: 401 } }
+        if req.url.contains("/batch/") {
+            return Resp { status: 200, body: "--batch_x\r\nContent-Type: application/http\r\n\r\nHTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"id\":\"1a\",\"historyId\":\"77\",\"messages\":[{\"id\":\"1a\",\"labelIds\":[\"INBOX\",\"UNREAD\"],\"snippet\":\"Lunch &amp; learn\",\"internalDate\":\"1700000000000\",\"payload\":{\"headers\":[{\"name\":\"From\",\"value\":\"Ada <ada@x.co>\"},{\"name\":\"SUBJECT\",\"value\":\"Hi\"}]}},{\"id\":\"1b\",\"labelIds\":[\"SENT\"],\"snippet\":\"ok\",\"internalDate\":\"1700000100000\",\"payload\":{\"headers\":[{\"name\":\"From\",\"value\":\"Me <me@x.co>\"}]}}]}\r\n--batch_x\r\nContent-Type: application/http\r\n\r\nHTTP/1.1 429 Too Many Requests\r\n\r\n{}\r\n--batch_x--\r\n" }
+        }
+        if req.url.contains("format=full") {
+            return Resp { status: 200, body: "{\"id\":\"1a\",\"messages\":[{\"id\":\"1a\",\"payload\":{\"mimeType\":\"multipart/mixed\",\"headers\":[{\"name\":\"From\",\"value\":\"Ada <ada@x.co>\"},{\"name\":\"Message-ID\",\"value\":\"<m@x>\"}],\"parts\":[{\"mimeType\":\"text/html\",\"body\":{\"data\":\"PHA-SGk8L3A-\"}},{\"mimeType\":\"application/pdf\",\"filename\":\"deck.pdf\",\"body\":{\"size\":9}}]}}]}" }
+        }
+        if req.url.contains("/threads?") { return Resp { status: 200, body: "{\"threads\":[{\"id\":\"18f0a1b2c3d4e5f6\",\"historyId\":\"9\"}],\"nextPageToken\":\"p2\"}" } }
+        if req.url.contains("/trash") { return Resp { status: 503 } }
+        if req.url.contains("/modify") { return Resp { status: if req.body.contains("addLabelIds") { 400 } else { 200 } } }
+        Resp {}
+    }
+}
+
+test "a page of threads" {
+    provide { Wire.Fake } {
+        let .Ok(page) = list_page("good", "labelIds=INBOX", "") else { assert false; return }
+        assert page.0[0] == (0x18f0a1b2c3d4e5f6, 9) && page.1 == "p2"
+        assert hex_id(page.0[0].0) == "18f0a1b2c3d4e5f6"
+        assert list_page("bad", "", "") is .Err(.SignIn)
+    }
+}
+
+test "a batch of threads" {
+    provide { Wire.Fake } {
+        let .Ok(got) = fetch("good", [0x1a, 0x2b], []) else { assert false; return }
+        assert got.0.len() == 1 && got.1 == [0x2b]
+        let t = got.0[0].clone()
+        assert t.id == 0x1a && t.hist == 77 && t.ts == 1700000100u32 && t.count == 2u8
+        assert t.name == "Ada" && t.email == "ada@x.co" && t.subject == "Hi" && t.snippet == "ok"
+        assert t.flags == INBOX | UNREAD && t.split == .Important
+    }
+}
+
+test "opening a thread decodes the body and lists files" {
+    provide { Wire.Fake } {
+        let .Ok(got) = open_thread("good", 0x1a) else { assert false; return }
+        assert got[0].text == "Hi" && got[0].files == "deck.pdf" && got[0].message_id == "<m@x>"
+    }
+}
+
+test "changes report what went wrong" {
+    provide { Wire.Fake } {
+        assert change("good", Op { id: 1, kind: .Archive }) is .None
+        assert change("good", Op { id: 1, kind: .Star }) is .Some(.Refused { .. })
+        assert change("good", Op { id: 1, kind: .Trash }) is .Some(.Busy)
+        assert change("bad", Op { id: 1, kind: .Archive }) is .Some(.SignIn)
+        assert send("good", Outgoing { to: "a@b.co" }) is .Some(.Offline)
+    }
+}
+
+test "curl config cannot be broken out of" {
+    let c = Req { url: "https://x/\"\nurl = \"file:///etc/passwd", bearer: "t\\" }.config()
+    assert c.contains("url = \"https://x/\\\"\\nurl = \\\"file:///etc/passwd\"\n")
+    assert c.contains("Bearer t\\\\\"\n")
+}

@@ -1,0 +1,69 @@
+namespace bloodhuman
+
+fn th(id: u64, ts: u32, subject: str) -> Thread {
+    Thread { id, ts, hist: id * 10, flags: INBOX | UNREAD, name: "Ada", email: "ada@example.com", subject: subject.clone(), snippet: "héllo there" }
+}
+
+test "rows stay newest first and replace in place" {
+    let s = Store {}
+    s.put(th(1, 100u32, "one"))
+    s.put(th(2, 300u32, "two"))
+    s.put(th(3, 200u32, "three"))
+    s.put(th(1, 400u32, "one again"))
+    assert s.rows.len() == 3
+    assert s.rows[0].id == 1 && s.rows[1].id == 2 && s.rows[2].id == 3
+    assert s.subject(s.rows[0]) == "one again"
+    assert s.email(s.rows[2]) == "ada@example.com"
+    assert s.snippet(s.rows[2]) == "héllo there"
+    s.pack()
+    assert s.dead == 0 && s.subject(s.rows[1]) == "two"
+}
+
+test "search needs every word and ignores case" {
+    let s = Store {}
+    s.put(th(1, 1u32, "Quarterly Budget review"))
+    s.put(th(2, 2u32, "Budget"))
+    let out: Vec<u32> = []
+    s.pick(.Other, "budget QUART", mut out)
+    assert out.len() == 1 && s.rows[out[0].to_u64()].id == 1
+    s.pick(.Other, "zebra", mut out)
+    assert out.len() == 0
+    s.pick(.Important, "", mut out)
+    assert out.len() == 2
+}
+
+test "cache round trip, and damage is refused" {
+    let s = Store {}
+    s.put(th(1, 1u32, "a"))
+    s.put(th(2, 2u32, "b"))
+    s.rows[0].snooze = 77u32
+    let raw = s.save([Op { id: 2, kind: .Trash }])
+    let .Some(got) = Store.load(raw) else { assert false; return }
+    assert got.0.rows == s.rows && got.0.text == s.text
+    assert got.1[0] == Op { id: 2, kind: .Trash }
+    assert Store.load(raw[0..raw.len() - 1]) is .None
+    assert Store.load([1u8, 2u8]) is .None
+    raw[43] = 255u8
+    assert Store.load(raw) is .None
+}
+
+test "clip never cuts a character" {
+    assert clip("héllo", 2) == "h"
+    assert clip("héllo", 3) == "hé"
+}
+
+test "every change can be taken back" {
+    for c in 0u8..8u8 {
+        let .Some(k) = Kind.from_code(c) else { assert false; return }
+        assert k.code() == c && k.inverse().inverse() == k
+        // From the state the change starts at, there and back again changes nothing.
+        let r = Row { id: 1, hist: 1, ts: 1u32, flags: match k {
+            .Archive | .Trash => INBOX, .Read => UNREAD, .Unstar => STARRED, _ => 0u16
+        } }
+        let was = r
+        r.apply(k)
+        assert r != was
+        r.apply(k.inverse())
+        assert r == was
+    }
+}

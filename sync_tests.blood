@@ -1,0 +1,78 @@
+/// The two workers against a small Gmail, with every message they send back.
+namespace bloodhuman
+
+layer Wire.Gmail: Wire {
+    fn call(req: Req) -> Resp {
+        let b = req.body
+        if req.url.contains("oauth2") { return Resp { status: 200, body: "{\"access_token\":\"T\",\"expires_in\":3600}" } }
+        if req.bearer != "T" { return Resp { status: 401 } }
+        if req.url.contains("/profile") { return Resp { status: 200, body: "{\"emailAddress\":\"me@x.co\"}" } }
+        if req.url.contains("/threads?") { return Resp { status: 200, body: "{\"threads\":[{\"id\":\"1a\",\"historyId\":\"77\"},{\"id\":\"2b\",\"historyId\":\"5\"}]}" } }
+        if req.url.contains("/batch/") {
+            // The unchanged thread must not be asked for again.
+            if b.contains("2b?") { return Resp { status: 400 } }
+            return Resp { status: 200, body: "--b\r\nContent-Type: application/http\r\n\r\nHTTP/1.1 200 OK\r\n\r\n{\"id\":\"1a\",\"historyId\":\"77\",\"messages\":[{\"id\":\"1a\",\"labelIds\":[\"INBOX\"],\"snippet\":\"x\",\"internalDate\":\"1700000000000\",\"payload\":{\"headers\":[{\"name\":\"From\",\"value\":\"Ada <ada@x.co>\"}]}}]}\r\n--b--\r\n" }
+        }
+        if req.url.contains("/modify") { return Resp { status: if req.url.contains("2b/") { 400 } else { 200 } } }
+        if req.url.contains("/send") { return Resp { status: 0 } }
+        Resp {}
+    }
+}
+
+fn names(news: std.sync.Channel<News>) -> str {
+    let out: str = ""
+    while true {
+        let n = news.try_recv()
+        match move n {
+            .Ok(m) => match move m {
+                .Hello { email } => out.push("hello ${email}\n")
+                .Inbox { ids, whole } => out.push("inbox ${ids.len()} ${whole}\n")
+                .Fresh { threads } => out.push("fresh ${threads.len()}\n")
+                .Synced => out.push("synced\n")
+                .Settled { op } => out.push("settled ${op.id}\n")
+                .Reverted { op, .. } => out.push("reverted ${op.id}\n")
+                .NotSent { mail, unsure, .. } => out.push("notsent ${mail.to} ${unsure}\n")
+                .OpenFailed { id, .. } => out.push("openfailed ${id}\n")
+                .NeedSignIn { client, .. } => out.push("signin ${client}\n")
+                .Trouble { why } => out.push("trouble ${why}\n")
+                _ => out.push("other\n")
+            }
+            .Err(_) => break
+        }
+    }
+    out
+}
+
+test "changes go first, then the inbox, and only what changed is fetched" {
+    provide { std.sys.Host, Wire.Gmail, Bell.Quiet } {
+        let jobs: std.sync.Channel<Job> = std.sync.Channel.unbounded()
+        let news: std.sync.Channel<News> = std.sync.Channel.unbounded()
+        defer std.sync.Channel.release(move news)
+        defer std.sync.Channel.release(move jobs)
+        let _ = jobs.send(.Refresh { known: [(0x2b, 5)] })
+        let _ = jobs.send(.Change { op: Op { id: 0x1a, kind: .Archive } })
+        let _ = jobs.send(.Change { op: Op { id: 0x2b, kind: .Read } })
+        provide { std.tasks.PoolTasks } {
+            scope {
+                let t = fork { keep_inbox(Session { refresh: "r" }, jobs, news, "/nowhere") }
+                for _ in 0..400 { if news.len() >= 6 { break }; let _ = try std.tasks.sleep(std.time.millis(5)) }
+                std.sync.Channel.close(jobs)
+                std.tasks.Task.join_ok(move t)
+            }
+        }
+        assert names(news) == "hello me@x.co\nsettled 26\nreverted 43\ninbox 2 true\nfresh 1\nsynced\n"
+    }
+}
+
+test "a lost answer while sending is reported as unsure, never sent twice" {
+    provide { std.sys.Host, Wire.Gmail, Bell.Quiet } {
+        let jobs: std.sync.Channel<Job> = std.sync.Channel.unbounded()
+        let news: std.sync.Channel<News> = std.sync.Channel.unbounded()
+        defer std.sync.Channel.release(move news)
+        defer std.sync.Channel.release(move jobs)
+        let _ = jobs.send(.Send { mail: Outgoing { to: "a@b.co", body: "x" } })
+        std.sync.Channel.close(jobs)
+        answer_person(Session { refresh: "r" }, jobs, news, "/nowhere")
+        assert names(news) == "notsent a@b.co true\n"
+    }
+}

@@ -1,0 +1,183 @@
+/// Signing in: Google's own page in the browser, a one-time local address for the answer, and the
+/// long-lived token kept in the Mac's Keychain.
+namespace bloodhuman
+
+const AUTH: str = "https://accounts.google.com/o/oauth2/v2/auth"
+const TOKEN: str = "https://oauth2.googleapis.com/token"
+const SCOPE: str = "https://www.googleapis.com/auth/gmail.modify"
+
+struct Client { client_id: str = "", client_secret: str = "" }
+struct TokenAnswer { access_token: str, refresh_token: str, expires_in: u64, error: str }
+
+/// Secrets have no `Show`, so they cannot end up in a log line by accident.
+pub struct Session {
+    client: Client = Client {}
+    refresh: str = ""
+    access: str = ""
+    /// When `access` stops working, on the monotonic clock.
+    until: u64 = 0
+}
+
+pub fn home() -> str needs { std.sys.Env } { "${std.sys.Env.var("HOME") ?? "."}/.bloodhuman" }
+
+/// The Google "Desktop app" client the user made. See the README.
+pub fn read_client(dir: str) -> Option<Client> needs { std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text("${dir}/client.json")
+    let file = text?
+    let own = field(file, "installed")
+    let c = Client { client_id: word(own, "client_id"), client_secret: word(own, "client_secret") }
+    if c.client_id.len == 0 { .None } else { .Some(move c) }
+}
+
+const KEYCHAIN: str = "/usr/bin/security"
+
+pub fn read_refresh() -> str needs { std.sys.Process } {
+    let .Some(out) = run_tool(KEYCHAIN, ["find-generic-password", "-a", "bloodhuman", "-s", "bloodhuman-gmail", "-w"], "") else { return "" }
+    if out.status is .Code(0u8) { out.stdout.trim().clone() } else { "" }
+}
+
+/// `security -i` reads its command from stdin, so the token never shows in the process list.
+fn save_refresh(token: str) -> bool needs { std.sys.Process } {
+    if token.len == 0 { return false }
+    for b in std.bytes.of_str(token) { if b <= 32u8 || b >= 127u8 || b == '"' || b == '\\' || b == '\'' { return false } }
+    let .Some(out) = run_tool(KEYCHAIN, ["-i"], "add-generic-password -U -a bloodhuman -s bloodhuman-gmail -w \"${token}\"\n") else { return false }
+    out.status is .Code(0u8)
+}
+
+fn push_field(mut s: str, name: str, value: str) {
+    if s.len > 0 { s.push("&") }
+    s.push(name)
+    s.push("=")
+    push_escaped(mut s, value)
+}
+
+/// `value` with everything but letters, digits and `-._~` written as `%XX`, for a web address or a form.
+pub fn push_escaped(mut s: str, value: str) {
+    for b in std.bytes.of_str(value) {
+        if std.text.is_ascii_alnum(b) || one_of(b, b"-._~") { s.push_byte(b) } else { s.push("%"); std.text.push_hex_u64_upper(mut s, b.to_u64(), 2) }
+    }
+}
+
+fn ask_token(form: str) -> Result<TokenAnswer, Fault> needs { Wire } {
+    let r = Wire.call(Req { method: "POST", url: TOKEN, kind: "application/x-www-form-urlencoded", body: form.clone() })
+    if r.status == 0 { return .Err(.Offline) }
+    let a = TokenAnswer { access_token: word(r.body, "access_token"), refresh_token: word(r.body, "refresh_token"), expires_in: number(r.body, "expires_in"), error: word(r.body, "error") }
+    if a.access_token.len > 0 { return .Ok(a) }
+    if a.error == "invalid_grant" { return .Err(.SignIn) }
+    if r.status >= 500 || r.status == 429 { return .Err(.Busy) }
+    .Err(.Refused { why: if a.error.len > 0 { a.error.clone() } else { "sign-in error ${r.status}" } })
+}
+
+/// A working access token, renewed a minute before the old one ends.
+pub fn Session.token(mut s: Session) -> Result<str, Fault> needs { Wire, std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    if s.access.len > 0 && now < s.until { return .Ok(s.access.clone()) }
+    if s.refresh.len == 0 { return .Err(.SignIn) }
+    let form: str = ""
+    push_field(mut form, "client_id", s.client.client_id)
+    push_field(mut form, "client_secret", s.client.client_secret)
+    push_field(mut form, "refresh_token", s.refresh)
+    push_field(mut form, "grant_type", "refresh_token")
+    match ask_token(form) {
+        .Err(f) => .Err(f)
+        .Ok(a) => {
+            s.access = a.access_token.clone()
+            s.until = now + std.num.max(a.expires_in, 120) * 1_000_000_000 - 60_000_000_000
+            .Ok(s.access.clone())
+        }
+    }
+}
+
+/// A random URL-safe word of `n` bytes.
+fn secret_word(n: u64) -> Option<str> needs { std.sys.Random } {
+    let raw: Option<Vec<u8>> = try std.sys.Random.bytes(n)
+    .Some(std.enc.base64_str(raw?, .UrlNoPad))
+}
+
+/// Open Google's page and wait up to five minutes for its answer on a local address.
+pub fn sign_in(client: Client) -> Result<Session, Fault>
+    needs { Wire, std.sys.Clock, std.sys.Net, std.sys.Process, std.sys.Random } {
+    let bad = Fault.Refused { why: "this Mac could not open a local address for the answer" }
+    let .Some(verifier) = secret_word(48) else { return .Err(bad) }
+    let .Some(state) = secret_word(24) else { return .Err(bad) }
+    let local: Option<std.os.Fd> = try std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, 0u16), .{})
+    let .Some(listener) = move local else { return .Err(bad) }
+    defer std.sys.Net.close_quiet(move listener)
+    let ready = try { std.sys.Net.set_nonblocking(listener, true)? }
+    let port = std.sys.Net.local_port(listener) ?? 0u16
+    if ready is .Err(_) || port == 0u16 { return .Err(bad) }
+    let redirect = "http://127.0.0.1:${port}"
+    let query: str = ""
+    push_field(mut query, "client_id", client.client_id)
+    push_field(mut query, "redirect_uri", redirect)
+    push_field(mut query, "response_type", "code")
+    push_field(mut query, "scope", SCOPE)
+    push_field(mut query, "code_challenge", std.enc.base64_str(std.crypto.sha256(std.bytes.of_str(verifier)), .UrlNoPad))
+    push_field(mut query, "code_challenge_method", "S256")
+    push_field(mut query, "state", state)
+    push_field(mut query, "access_type", "offline")
+    push_field(mut query, "prompt", "consent")
+    if run_tool("/usr/bin/open", ["${AUTH}?${query}"], "") is .None { return .Err(.Refused { why: "the browser did not open" }) }
+    let .Some(code) = wait_code(listener, state) else { return .Err(.SignIn) }
+    let form: str = ""
+    push_field(mut form, "client_id", client.client_id)
+    push_field(mut form, "client_secret", client.client_secret)
+    push_field(mut form, "code", code)
+    push_field(mut form, "code_verifier", verifier)
+    push_field(mut form, "redirect_uri", redirect)
+    push_field(mut form, "grant_type", "authorization_code")
+    match ask_token(form) {
+        .Err(f) => .Err(f)
+        .Ok(a) => {
+            if !save_refresh(a.refresh_token) { return .Err(.Refused { why: "the Keychain did not save the sign-in" }) }
+            .Ok(Session { client: client.clone(), refresh: a.refresh_token.clone(), access: a.access_token.clone(), until: std.sys.Clock.now() + 1_800_000_000_000 })
+        }
+    }
+}
+
+/// Take connections until one brings our `state` back. Browsers also open idle ones, so none may block.
+fn wait_code(listener: std.os.Fd, state: str) -> Option<str> needs { std.sys.Clock, std.sys.Net } {
+    let end = std.sys.Clock.now() + 300_000_000_000
+    while std.sys.Clock.now() < end {
+        let next: Option<std.os.Fd> = try std.sys.Net.accept_nonblocking(listener)
+        let .Some(conn) = move next else { std.sys.Clock.sleep(std.time.millis(50)); continue }
+        defer std.sys.Net.close_quiet(move conn)
+        let _ = try { std.sys.Net.set_nonblocking(conn, true)? }
+        let got = std.bytes.Bytes.with_capacity(4096)
+        for _ in 0..40 {
+            let n = std.sys.Net.recv_upto(conn, mut got, 4096) ?? 0
+            if n > 0 && one_of('\n', got.view_of()) { break }
+            if got.len() > 8192 { break }
+            std.sys.Clock.sleep(std.time.millis(25))
+        }
+        let line = std.text.from_utf8_lossy(got.view_of())
+        let answer = read_answer(line, state)
+        let page = if answer is .Some(_) { "BloodHuman is connected. You can close this tab." } else { "Nothing to see here." }
+        let _ = try { std.sys.Net.send(conn, std.bytes.of_str("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: ${page.len}\r\nConnection: close\r\n\r\n${page}"))? }
+        if answer is .Some(a) { return if a.len > 0 { .Some(a.clone()) } else { .None } }
+    }
+    .None
+}
+
+/// The `code` in `GET /?state=..&code=.. HTTP/1.1`. Empty when the user said no, `.None` when the
+/// request is not Google's answer to us.
+fn read_answer(request: str, state: str) -> Option<str> {
+    if !request.starts_with("GET /?") { return .None }
+    let end = seek(request, " HTTP/")?
+    let code: str = ""
+    let ours = false
+    let query = request[6..end].clone()
+    for pair in std.text.split(query, "&") {
+        let .Some(eq) = seek(pair, "=") else { continue }
+        let b = std.bytes.of_str(pair)
+        let raw: Vec<u8> = []
+        let i = eq + 1
+        while i < b.len() {
+            let n = if b[i] == '%' { hex(b, i + 1, 2) } else { std.u32.MAX }
+            if n < 256u32 { raw.push(n.to_u8()); i += 3 } else { raw.push(b[i]); i += 1 }
+        }
+        let value = std.text.from_utf8_lossy(raw)
+        match pair[0..eq] { "state" => ours = value == state, "code" => code = move value, _ => {} }
+    }
+    if ours { .Some(move code) } else { .None }
+}

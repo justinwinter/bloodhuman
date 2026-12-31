@@ -1,0 +1,703 @@
+/// The app itself: what is on screen and what every key does. No window, clock or network here, so
+/// all of it runs in tests.
+namespace bloodhuman
+
+@derive(Copy, Eq, Show)
+pub enum Act {
+    Down, Up, PageDown, PageUp, Top, Bottom, Open, Back
+    Done, Trash, Star, Read, Snooze, Mark, Undo
+    Search, Palette, Compose, Reply, ReplyAll, Forward, Send, Discard
+    NextSplit, PrevSplit, Quotes, Browser, Refresh, SignIn, Quit
+}
+
+@derive(Copy, Eq, Show) pub enum Screen { List, Reader, Compose }
+@derive(Copy, Eq, Show) pub enum Panel { None, Palette, Snooze, Search }
+
+pub enum Msg {
+    Do(Act)
+    /// A click on row `n` of the list.
+    Row(u64)
+    Tab(Split)
+    Wheel(f32)
+    Query(str)
+    Order(str)
+    To(str)
+    Cc(str)
+    Subject(str)
+    Body(str)
+    /// Enter in a panel, or a click on its row `n`.
+    Pick(Option<u64>)
+    PanelMove(bool)
+    Size { w: f32, h: f32 }
+    Tick
+}
+
+pub struct Draft {
+    to: str = ""
+    cc: str = ""
+    subject: str = ""
+    body: str = ""
+    thread: u64 = 0
+    reply_id: str = ""
+    refs: str = ""
+    /// Someone wrote in it, so it is never dropped without asking.
+    touched: bool = false
+}
+
+pub enum Undo {
+    Change { ops: Vec<Op> }
+    Mail
+}
+
+pub struct State {
+    store: Store = Store {}
+    view: Vec<u32> = []
+    split: Split = .Important
+    cur: u64 = 0
+    /// How far the list is scrolled, in points.
+    off: f32 = 0.0
+    w: f32 = 1100.0
+    h: f32 = 734.0
+    screen: Screen = .List
+    panel: Panel = .None
+    pick: u64 = 0
+    query: str = ""
+    order: str = ""
+    /// Threads Gmail found for the search in `query`.
+    found: Vec<u64> = []
+    marks: Vec<u64> = []
+    /// The open thread, and the last few opened ones.
+    reading: u64 = 0
+    opened: Vec<Opened> = []
+    asked: Vec<u64> = []
+    failed: str = ""
+    quotes: bool = false
+    draft: Draft = Draft {}
+    from_reader: bool = false
+    outbox: Option<Outgoing> = .None
+    send_at: u32 = 0u32
+    sending: bool = false
+    quitting: bool = false
+    warned: bool = false
+    /// What the toast says can be undone.
+    offer: bool = false
+    pending: Vec<Op> = []
+    undo: Vec<Undo> = []
+    toast: str = ""
+    toast_until: u32 = 0u32
+    trouble: str = ""
+    me: str = ""
+    linked: bool = false
+    /// What the person has to do before mail can load.
+    sign_in: SignIn = .No
+    busy: bool = false
+    synced: u32 = 0u32
+    /// Wall clock in seconds, and the local zone's offset.
+    now: u32 = 0u32
+    zone: i64 = 0
+    // Work for the loop around this.
+    inbox_jobs: Vec<Job> = []
+    person_jobs: Vec<Job> = []
+    /// The text field that should have the keyboard, with its text from here.
+    focus: Option<Field> = .None
+    /// Pages the open thread should scroll.
+    pages: i32 = 0i32
+    /// What to do once the thread being opened is here.
+    then: Option<Act> = .None
+    /// The open thread has to be set again.
+    layout: bool = true
+    save: bool = false
+    visit: str = ""
+    quit: bool = false
+}
+
+@derive(Copy, Eq, Show) pub enum SignIn { No, Client, Ask, Browser }
+
+pub struct Opened { id: u64, hist: u64, letters: Vec<Letter> }
+
+pub const ROW: f32 = 40.0
+pub const TOP: f32 = 64.0
+pub const FOOT: f32 = 30.0
+const UNDO_SECONDS: u32 = 10u32
+
+pub fn State.list_height(s: State) -> f32 { std.num.max(s.h - TOP - FOOT, ROW) }
+/// The thread under the cursor.
+pub fn State.cursor(s: State) -> Option<Row> { if s.cur < s.view.len() { .Some(s.store.rows[s.view[s.cur].to_u64()]) } else { .None } }
+/// The thread a key acts on: the open one in the reader, even when a sync took it out of the list.
+pub fn State.current(s: State) -> Option<Row> {
+    if s.screen != .Reader { return s.cursor() }
+    if s.store.find(s.reading) is .Some(i) { .Some(s.store.rows[i]) } else { .None }
+}
+pub fn State.searching(s: State) -> bool { s.query.trim().len > 0 }
+pub fn State.letters(s: State) -> Option<u64> {
+    for i in 0..s.opened.len() { if s.opened[i].id == s.reading { return .Some(i) } }
+    .None
+}
+
+/// Work out the list again, keeping the cursor on the same thread, or in place when that one left.
+pub fn State.rebuild(mut s: State) {
+    s.follow(s.here())
+}
+
+/// The thread under the cursor. Ask before rows are added or dropped, since they move.
+fn State.here(s: State) -> u64 { if s.cursor() is .Some(r) { r.id } else { 0 } }
+
+/// List again with the cursor still on `id`, and the page still where the reader scrolled it.
+fn State.follow(mut s: State, id: u64) {
+    let (cur, off) = (s.cur, s.off)
+    let top = cur.to_f32() * ROW
+    let seen = top + ROW > off && top < off + s.list_height()
+    s.relist(id)
+    if off > 0.0 && s.cur != cur || !seen {
+        s.off = clamp(off + s.cur.to_f32() * ROW - top, s.view.len().to_f32() * ROW - s.list_height())
+        if seen { s.keep_in_view() }
+    }
+}
+
+fn State.relist(mut s: State, id: u64) {
+    let query = s.query.trim().clone()
+    let view = std.mem.take(mut s.view)
+    if s.found.len() > 0 && query.len > 0 {
+        view.clear()
+        for i in 0..s.store.rows.len() { if has_id(s.found, s.store.rows[i].id) { view.push(i.to_u32()) } }
+    } else { s.store.pick(s.split, query, mut view) }
+    s.view = move view
+    if id != 0 {
+        for i in 0..s.view.len() { if s.store.rows[s.view[i].to_u64()].id == id { s.cur = i; break } }
+    }
+    if s.cur >= s.view.len() { s.cur = if s.view.len() > 0 { s.view.len() - 1 } else { 0 } }
+    s.keep_in_view()
+}
+
+fn has_id(ids: Vec<u64>, id: u64) -> bool {
+    for i in ids { if i == id { return true } }
+    false
+}
+
+fn State.keep_in_view(mut s: State) {
+    let top = s.cur.to_f32() * ROW
+    let page = s.list_height()
+    if top < s.off { s.off = top }
+    if top + ROW > s.off + page { s.off = top + ROW - page }
+    s.off = clamp(s.off, s.view.len().to_f32() * ROW - page)
+}
+
+fn clamp(y: f32, most: f32) -> f32 { if y > most { std.num.max(most, 0.0) } else if y < 0.0 { 0.0 } else { y } }
+
+fn State.say(mut s: State, text: str) {
+    s.toast = text.clone()
+    s.toast_until = s.now + 6u32
+    s.offer = false
+}
+
+fn State.move_to(mut s: State, at: u64) {
+    if s.view.len() == 0 { return }
+    s.cur = std.num.min(at, s.view.len() - 1)
+    s.keep_in_view()
+    if s.screen == .Reader { s.read_current() } else { s.prefetch() }
+}
+
+/// Ask for the thread under the cursor before it is opened, so opening it is instant.
+fn State.prefetch(mut s: State) {
+    for step in 0..2u64 {
+        if s.cur + step < s.view.len() {
+            let r = s.store.rows[s.view[s.cur + step].to_u64()]
+            s.want(r)
+        }
+    }
+}
+
+fn State.want(mut s: State, r: Row) {
+    for o in s.opened { if o.id == r.id && o.hist == r.hist { return } }
+    if !s.linked || has_id(s.asked, r.id) { return }
+    s.asked.push(r.id)
+    s.person_jobs.push(.Open { id: r.id })
+}
+
+fn State.read_current(mut s: State) {
+    let .Some(r) = s.cursor() else { s.screen = .List; return }
+    s.screen = .Reader
+    s.reading = r.id
+    s.quotes = false
+    s.failed = ""
+    s.layout = true
+    s.want(r)
+    if r.has(UNREAD) { s.change(r.id, .Read) }
+    if s.cur + 1 < s.view.len() { let next = s.store.rows[s.view[s.cur + 1].to_u64()]; s.want(next) }
+}
+
+/// Change a thread now and tell Gmail after.
+fn State.change(mut s: State, id: u64, kind: Kind) {
+    let op = Op { id, kind }
+    if s.store.find(id) is .Some(i) { s.store.rows[i].apply(kind) }
+    s.pending.push(op)
+    if s.linked { s.inbox_jobs.push(.Change { op }) }
+    s.save = true
+}
+
+/// The threads a key acts on: the marked ones, or the current one.
+fn State.targets(s: State) -> Vec<u64> {
+    if s.marks.len() > 0 && s.screen == .List { return s.marks.clone() }
+    if s.current() is .Some(r) { [r.id] } else { [] }
+}
+
+fn State.act_on(mut s: State, kind: Kind) {
+    let ids = s.targets()
+    if ids.len() == 0 { return }
+    let ops: Vec<Op> = []
+    for id in ids { s.change(id, kind); ops.push(Op { id, kind }) }
+    s.undo.push(.Change { ops })
+    s.say(if ids.len() > 1 { "${kind.done()}: ${ids.len()} threads" } else { kind.done() })
+    s.offer = true
+    s.after_leaving(kind is .Archive | .Trash)
+}
+
+/// Threads that left the list: the cursor stays where it was, on the next one.
+fn State.after_leaving(mut s: State, left: bool) {
+    s.marks.clear()
+    s.relist(0)
+    if s.screen == .Reader && left { if s.view.len() > 0 && !s.searching() { s.read_current() } else { s.screen = .List } }
+    if s.screen == .List { s.prefetch() }
+}
+
+pub fn State.snooze(mut s: State, until: u32) {
+    let ids = s.targets()
+    let ops: Vec<Op> = []
+    for id in ids {
+        s.change(id, .Archive)
+        ops.push(Op { id, kind: .Archive })
+        if s.store.find(id) is .Some(i) { s.store.rows[i].snooze = until }
+    }
+    s.panel = .None
+    if ids.len() == 0 { return }
+    s.undo.push(.Change { ops })
+    s.say("Snoozed until ${when_long(until, s.zone)}")
+    s.offer = true
+    s.after_leaving(true)
+}
+
+/// Bring back what is due.
+fn State.wake_snoozed(mut s: State) {
+    let was = s.here()
+    let due: Vec<u64> = []
+    for r in s.store.rows { if r.asleep() && r.snooze <= s.now { due.push(r.id) } }
+    if due.len() == 0 { return }
+    for id in due {
+        s.store.wake(id)
+        s.change(id, .Unarchive)
+    }
+    s.follow(was)
+}
+
+fn State.undo_last(mut s: State) {
+    // A mail that has not left yet comes back first, whatever was done since: the toast promises it.
+    if s.outbox is .Some(m) {
+        if s.draft.touched { s.say("Finish or discard your draft first"); return }
+        s.draft = Draft.of(m)
+        s.outbox = .None
+        s.undo.retain { u => u is .Mail == false }
+        s.quitting = false
+        s.screen = .Compose
+        s.focus = .Some(.Body)
+        s.say("Not sent")
+        return
+    }
+    let last: Option<Undo> = try s.undo.pop()
+    match move last {
+        .None => s.say("Nothing to undo")
+        .Some(.Mail) => s.say("Already sent")
+        .Some(.Change { ops }) => {
+            let first: u64 = if ops.len() > 0 { ops[0].id } else { 0 }
+            for op in ops {
+                s.change(op.id, op.kind.inverse())
+                // Gmail takes a thread out of the trash but not back to the inbox.
+                if op.kind is .Trash { s.change(op.id, .Unarchive) }
+                if s.store.find(op.id) is .Some(i) { s.store.rows[i].snooze = 0u32 }
+            }
+            s.toast = "Undone"; s.offer = false
+            s.toast_until = s.now + 2u32
+            if s.screen == .Reader { s.screen = .List }
+            s.relist(first)
+        }
+    }
+}
+
+fn Draft.of(m: Outgoing) -> Draft {
+    Draft { to: m.to.clone(), cc: m.cc.clone(), subject: m.subject.clone(), body: m.body.clone(), thread: m.thread, reply_id: m.reply_id.clone(), refs: m.refs.clone(), touched: true }
+}
+
+pub fn Draft.mail(d: Draft) -> Outgoing {
+    Outgoing {
+        to: d.to.clone(), cc: d.cc.clone(), subject: d.subject.clone(), body: d.body.clone()
+        thread: d.thread, reply_id: d.reply_id.clone(), refs: d.refs.clone()
+    }
+}
+
+@derive(Copy, Eq) enum Answer { New, Reply, All, Forward }
+
+fn State.compose(mut s: State, kind: Answer) {
+    s.from_reader = s.screen == .Reader
+    if s.draft.touched {
+        // One draft at a time, and never lose one.
+        if kind != .New { s.say("Finish or discard this draft first") }
+        s.screen = .Compose
+        s.panel = .None
+        s.layout = true
+        s.focus = .Some(.Body)
+        return
+    }
+    let d = Draft {}
+    if kind != .New {
+        if s.screen != .Reader {
+            if s.cursor() is .None { return }
+            s.read_current()
+            s.from_reader = true
+        }
+        let .Some(o) = s.letters() else { s.then = .Some(match kind { .Reply => .Reply, .All => .ReplyAll, _ => .Forward }); return }
+        let all = s.opened[o].letters.clone()
+        if all.len() == 0 { return }
+        let l = all[all.len() - 1].clone()
+        let subject: str = ""
+        if s.store.find(s.reading) is .Some(i) { subject.push(s.store.subject(s.store.rows[i])) }
+        if kind == .Forward {
+            d.subject = with_mark("Fwd: ", subject)
+            d.body = "\n\n---------- Forwarded message ---------\nFrom: ${l.from} <${l.email}>\nDate: ${when_long(l.ts, s.zone)}\nSubject: ${subject}\nTo: ${l.to}\n\n${l.text}"
+        } else {
+            d.subject = with_mark("Re: ", subject)
+            d.to = if l.mine { l.to.clone() } else if l.reply_to.len > 0 { l.reply_to.clone() } else { l.email.clone() }
+            if kind == .All { d.cc = if l.mine { l.cc.clone() } else { others(l, s.me) } }
+            d.thread = s.reading
+            d.reply_id = l.message_id.clone()
+            d.refs = l.refs.clone()
+            d.body = "\n\nOn ${when_long(l.ts, s.zone)}, ${l.from} <${l.email}> wrote:\n${quoted(l.text)}"
+        }
+    }
+    s.draft = move d
+    s.screen = .Compose
+    s.panel = .None
+    s.focus = .Some(if kind is .Reply | .All { .Body } else { .To })
+}
+
+fn with_mark(mark: str, subject: str) -> str {
+    if small(subject).starts_with(small(mark)) { subject.clone() } else { "${mark}${subject}" }
+}
+
+fn quoted(t: str) -> str {
+    let out: str = ""
+    for l in std.text.split(t, "\n") { out.push("> "); out.push(l); out.push("\n") }
+    out
+}
+
+/// Everyone else on a message: To and Cc without me and without whom the reply already goes to.
+fn others(l: Letter, me: str) -> str {
+    let seen: Vec<str> = [small(me), small(l.email), small(address_of(l.reply_to))]
+    let out: str = ""
+    for part in std.text.split("${l.to},${l.cc}", ",") {
+        let a = small(address_of(part))
+        if !a.contains("@") || seen.contains(a) { continue }
+        if out.len > 0 { out.push(", ") }
+        out.push(a)
+        seen.push(move a)
+    }
+    out
+}
+
+fn State.queue_mail(mut s: State) {
+    if !good_recipients(s.draft.to) { s.say("Check the To address"); return }
+    if s.draft.cc.trim().len > 0 && !good_recipients(s.draft.cc) { s.say("Check the Cc address"); return }
+    if s.outbox is .Some(_) || s.sending { s.say("Still sending the last one"); return }
+    if !s.linked { s.say("Sign in first"); return }
+    s.outbox = .Some(s.draft.mail())
+    s.send_at = s.now + UNDO_SECONDS
+    s.undo.push(.Mail)
+    s.toast = ""
+    s.draft = Draft {}
+    s.leave_compose()
+}
+
+fn State.leave_compose(mut s: State) { s.screen = if s.from_reader { .Reader } else { .List }; s.layout = true }
+
+/// Send what has waited its ten seconds.
+fn State.flush_mail(mut s: State, now: bool) {
+    if !now && s.now < s.send_at { return }
+    let m = std.mem.take(mut s.outbox)
+    if move m is .Some(mail) { s.sending = true; s.person_jobs.push(.Send { mail }) }
+}
+
+/// Everything the palette offers: what it does, its name and its key.
+pub const ORDERS: [(Act, str, str); 22] = [
+    (.Done, "Mark done", "E"), (.Snooze, "Snooze", "H"), (.Reply, "Reply", "R"), (.ReplyAll, "Reply all", "A")
+    (.Forward, "Forward", "F"), (.Compose, "Compose", "C"), (.Search, "Search", "/"), (.Undo, "Undo", "Z")
+    (.Trash, "Move to trash", "#"), (.Star, "Star or unstar", "S"), (.Read, "Mark read or unread", "U"), (.Mark, "Select", "X")
+    (.NextSplit, "Next split", "Tab"), (.PrevSplit, "Previous split", "Shift Tab"), (.Top, "Go to top", "G"), (.Bottom, "Go to bottom", "Shift G")
+    (.Quotes, "Show or hide quoted text", "O"), (.Browser, "Open in Gmail", "B"), (.Refresh, "Check for new mail", "Cmd R")
+    (.SignIn, "Sign in to Google", ""), (.Discard, "Discard draft", ""), (.Quit, "Quit BloodHuman", "Cmd Q")
+]
+
+pub fn State.orders(s: State) -> Vec<u64> {
+    let q = small(s.order.trim())
+    let out: Vec<u64> = []
+    for i in 0..ORDERS.len() {
+        let (act, name, _) = ORDERS[i]
+        if act is .Discard && s.screen != .Compose { continue }
+        if holds(std.bytes.of_str(name), std.bytes.of_str(q)) { out.push(i) }
+    }
+    out
+}
+
+pub const NAPS: [str; 5] = ["In three hours", "In the evening", "Tomorrow", "This weekend", "Next week"]
+
+fn State.close_panel(mut s: State) {
+    if s.panel == .Search { s.query = ""; s.found.clear(); s.cur = 0; s.off = 0.0; s.relist(0) }
+    s.panel = .None
+}
+
+pub fn on(mut s: State, move msg: Msg) {
+    match move msg {
+        .Do(act) => { s.then = .None; s.run(act) }
+        .Row(n) => { s.cur = std.num.min(n, s.view.len().saturating_sub(1)); s.read_current() }
+        .Tab(split) => s.show_split(split)
+        .Wheel(dy) => s.off = clamp(s.off + dy, s.view.len().to_f32() * ROW - s.list_height())
+        .Query(q) => if q != s.query { s.query = move q; s.found.clear(); s.cur = 0; s.off = 0.0; s.relist(0) }
+        .Order(q) => if q != s.order { s.order = move q; s.pick = 0 }
+        .To(x) => if x != s.draft.to { s.draft.to = move x; s.draft.touched = true }
+        .Cc(x) => if x != s.draft.cc { s.draft.cc = move x; s.draft.touched = true }
+        .Subject(x) => if x != s.draft.subject { s.draft.subject = move x; s.draft.touched = true }
+        .Body(x) => if x != s.draft.body { s.draft.body = move x; s.draft.touched = true }
+        .PanelMove(down) => {
+            let n = if s.panel == .Snooze { NAPS.len() } else { s.orders().len() }
+            if n > 0 { s.pick = if down { (s.pick + 1) % n } else { (s.pick + n - 1) % n } }
+        }
+        .Pick(which) => s.pick_row(which ?? s.pick)
+        .Size { w, h } => { s.w = w; s.h = h; s.keep_in_view() }
+        .Tick => {
+            s.wake_snoozed()
+            s.flush_mail(false)
+            if s.toast.len > 0 && s.now >= s.toast_until { s.toast = "" }
+            // Not only when linked: a start without a network has to try again by itself.
+            if s.sign_in == .No && !s.busy && s.now >= s.synced + 30u32 { s.refresh() }
+        }
+    }
+    if s.quitting && s.outbox is .None && !s.sending { s.quit = true }
+}
+
+fn State.pick_row(mut s: State, n: u64) {
+    match s.panel {
+        .Snooze => s.snooze(nap(n, s.now, s.zone))
+        .Palette => {
+            let shown = s.orders()
+            s.panel = .None
+            if n < shown.len() { let (act, _, _) = ORDERS[shown[n]]; s.run(act) }
+        }
+        .Search => {
+            // The local match is already on screen; ask Gmail for the rest.
+            if s.searching() && s.linked { s.person_jobs.push(.Find { query: s.query.trim().clone() }); s.say("Searching all mail") }
+            s.panel = .None
+        }
+        .None => {}
+    }
+}
+
+pub fn State.refresh(mut s: State) {
+    let known: Vec<(u64, u64)> = []
+    for r in s.store.rows { if r.has(INBOX) { known.push((r.id, r.hist)) } }
+    s.busy = true
+    s.inbox_jobs.push(.Refresh { known })
+}
+
+fn State.show_split(mut s: State, split: Split) {
+    if s.searching() { s.query = ""; s.found.clear() }
+    s.split = split
+    s.screen = .List
+    s.panel = .None
+    s.marks.clear()
+    s.cur = 0
+    s.off = 0.0
+    s.relist(0)
+    s.prefetch()
+}
+
+fn State.run(mut s: State, act: Act) {
+    let page = std.num.max((s.list_height() / ROW).to_u64(), 2) - 1
+    let reading = s.screen == .Reader
+    match act {
+        .Down => s.move_to(s.cur + 1)
+        .Up => s.move_to(s.cur.saturating_sub(1))
+        .PageDown => if reading { s.pages += 1i32 } else { s.move_to(s.cur + page) }
+        .PageUp => if reading { s.pages -= 1i32 } else { s.move_to(s.cur.saturating_sub(page)) }
+        .Top => s.move_to(0)
+        .Bottom => s.move_to(s.view.len().saturating_sub(1))
+        .Open => s.read_current()
+        .Back => {
+            if s.panel != .None { s.close_panel() }
+            else if s.screen == .Compose { let kept = s.draft.touched; s.leave_compose(); if kept { s.say("Draft kept. Press C to go on with it.") } }
+            else if reading { s.screen = .List; s.rebuild() }
+            else if s.marks.len() > 0 { s.marks.clear() }
+            else if s.searching() { s.panel = .Search; s.close_panel() }
+        }
+        .Done => s.act_on(.Archive)
+        .Trash => s.act_on(.Trash)
+        .Star => if s.current() is .Some(r) { s.act_on(if r.has(STARRED) { .Unstar } else { .Star }) }
+        .Read => if s.current() is .Some(r) { s.act_on(if r.has(UNREAD) { .Read } else { .Unread }) }
+        .Mark => if s.current() is .Some(r) {
+            let had = s.marks.len()
+            s.marks.retain { m => m != r.id }
+            if s.marks.len() == had { s.marks.push(r.id) }
+            s.move_to(s.cur + 1)
+        }
+        .Snooze => if s.targets().len() > 0 { s.panel = .Snooze; s.pick = 0 }
+        .Undo => s.undo_last()
+        .Search => { s.screen = .List; s.panel = .Search; s.focus = .Some(.Search) }
+        .Palette => { s.panel = .Palette; s.pick = 0; s.order = ""; s.focus = .Some(.Order) }
+        .Compose => s.compose(.New)
+        .Reply => s.compose(.Reply)
+        .ReplyAll => s.compose(.All)
+        .Forward => s.compose(.Forward)
+        .Send => if s.screen == .Compose { s.queue_mail() }
+        .Discard => { s.draft = Draft {}; s.leave_compose(); s.say("Draft discarded") }
+        .NextSplit => s.show_split(match s.split { .Important => .Newsletters, .Newsletters => .Other, .Other => .Important })
+        .PrevSplit => s.show_split(match s.split { .Important => .Other, .Newsletters => .Important, .Other => .Newsletters })
+        .Quotes => if reading { s.quotes = !s.quotes; s.layout = true }
+        .Browser => if s.current() is .Some(r) { s.visit = "https://mail.google.com/mail/u/?authuser=${s.me}#all/${hex_id(r.id)}" }
+        .Refresh => if s.sign_in == .No { s.refresh(); s.say("Checking for new mail") }
+        .SignIn => { s.sign_in = .Browser; s.inbox_jobs.push(.SignIn) }
+        .Quit => {
+            if s.draft.touched && !s.warned { s.warned = true; s.say("You have an unsent draft. Press Cmd Q again to drop it."); return }
+            if s.outbox is .Some(_) { s.flush_mail(true) }
+            if s.sending { s.quitting = true; s.say("Sending, then closing") } else { s.quit = true }
+        }
+    }
+}
+
+/// Take in what the workers found out.
+pub fn State.hear(mut s: State, move news: News) {
+    match move news {
+        .Hello { email } => {
+            s.me = move email
+            s.linked = true
+            s.sign_in = .No
+            s.trouble = ""
+            for op in s.pending { s.inbox_jobs.push(.Change { op }) }
+            s.prefetch()
+        }
+        .NeedSignIn { client, why } => {
+            s.linked = false
+            s.busy = false
+            s.sign_in = if client { .Client } else { .Ask }
+            s.trouble = move why
+        }
+        .Inbox { ids, whole } => {
+            let was = s.here()
+            // Whatever is newer than the oldest thread listed and is not on the list has left the inbox.
+            let oldest = std.u32.MAX
+            let gone: Vec<u64> = []
+            for i in 0..s.store.rows.len() {
+                let r = s.store.rows[i]
+                if !r.has(INBOX) { continue }
+                if has_id(ids, r.id) { oldest = std.num.min(oldest, r.ts) } else if !s.waiting(r.id) { gone.push(i) }
+            }
+            for i in gone { if whole || s.store.rows[i].ts > oldest { s.store.rows[i].set(INBOX, false) } }
+            s.store.prune(5000)
+            s.follow(was)
+        }
+        .Fresh { threads } => {
+            let was = s.here()
+            for t in threads {
+                s.store.put(t)
+                for op in s.pending { if op.id == t.id { if s.store.find(t.id) is .Some(i) { s.store.rows[i].apply(op.kind) } } }
+                s.asked.retain { a => a != t.id }
+            }
+            s.follow(was)
+            if s.screen == .Reader { if s.store.find(s.reading) is .Some(i) { let r = s.store.rows[i]; s.want(r) } }
+        }
+        .Synced => { s.busy = false; s.synced = s.now; s.trouble = ""; s.save = true; if s.screen == .List { s.prefetch() } }
+        .Opened { id, letters } => {
+            s.asked.retain { a => a != id }
+            // The same text again must not send a reader back to the top of the page.
+            let same = false
+            for o in s.opened { if o.id == id && o.letters == letters { same = true } }
+            s.opened.retain { o => o.id != id }
+            if s.opened.len() >= 24 { let _ = try s.opened.remove(0) }
+            let hist = if s.store.find(id) is .Some(i) { s.store.rows[i].hist } else { 0 }
+            s.opened.push(Opened { id, hist, letters })
+            if id == s.reading { s.failed = ""; if !same { s.layout = true } }
+        }
+        .OpenFailed { id, why } => { s.asked.retain { a => a != id }; if id == s.reading { s.failed = move why } }
+        .Found { query, ids } => {
+            if s.query.trim() == query { s.found = move ids; s.toast = ""; s.relist(0); if s.found.len() == 0 { s.say("Nothing found") } }
+        }
+        .Settled { op } => s.settle(op)
+        .Reverted { op, why } => {
+            s.settle(op)
+            if s.store.find(op.id) is .Some(i) { s.store.rows[i].apply(op.kind.inverse()); s.store.rows[i].snooze = 0u32 }
+            s.say("Could not finish \"${op.kind.done()}\". ${why}")
+            s.rebuild()
+        }
+        .Sent => { s.sending = false; s.toast = "Sent"; s.offer = false; s.toast_until = s.now + 3u32 }
+        .NotSent { mail, why, .. } => {
+            s.sending = false
+            s.quitting = false
+            // Never lose a mail: it comes back, unless another one is being written.
+            if !s.draft.touched { s.draft = Draft.of(mail); s.screen = .Compose; s.panel = .None; s.focus = .Some(.Body) } else {
+                s.draft.body.push("\n\n[Not sent to ${mail.to}: ${mail.subject}]\n${mail.body}")
+                if s.screen == .Compose { s.focus = .Some(.Body) }
+            }
+            s.toast = move why; s.offer = false
+            s.toast_until = s.now + 30u32
+        }
+        .Trouble { why } => { s.trouble = move why; s.busy = false; s.synced = s.now }
+    }
+}
+
+fn State.waiting(s: State, id: u64) -> bool {
+    for op in s.pending { if op.id == id { return true } }
+    false
+}
+
+fn State.settle(mut s: State, op: Op) {
+    for i in 0..s.pending.len() { if s.pending[i] == op { let _ = try s.pending.remove(i); break } }
+    s.save = true
+}
+
+/// The width text is set in: easy to read, never wider than the window.
+pub fn State.column(s: State) -> f32 { std.num.min(std.num.max(s.w - 80.0, 200.0), 720.0) }
+
+fn local(t: u32, zone: i64) -> std.time.DateTime { std.time.at_offset(std.time.Timestamp { ns: t.to_i64() * 1_000_000_000 }, zone) }
+
+fn clock(d: std.time.DateTime) -> str {
+    let h = d.time.hour.to_u64()
+    let m = d.time.minute.to_u64()
+    "${if h % 12 == 0 { 12 } else { h % 12 }}:${if m < 10 { "0" } else { "" }}${m} ${if h < 12 { "AM" } else { "PM" }}"
+}
+
+/// A time for the list: the hour today, the day this year, the date before that.
+pub fn when(t: u32, now: u32, zone: i64) -> str {
+    let d = local(t, zone)
+    let n = local(now, zone)
+    if d.date == n.date { return clock(d) }
+    let day = "${std.time.month_short(d.date.month)} ${d.date.day.to_u64()}"
+    if d.date.year == n.date.year { day } else { "${day}, ${d.date.year}" }
+}
+
+pub fn when_long(t: u32, zone: i64) -> str {
+    let d = local(t, zone)
+    "${std.time.weekday_short(std.time.weekday(d.date))}, ${std.time.month_short(d.date.month)} ${d.date.day.to_u64()} at ${clock(d)}"
+}
+
+/// When a snooze ends. `n` is its row in `NAPS`.
+pub fn nap(n: u64, now: u32, zone: i64) -> u32 {
+    let d = local(now, zone)
+    let day = 86400u32
+    let midnight = now - d.time.hour.to_u32() * 3600u32 - d.time.minute.to_u32() * 60u32 - d.time.second.to_u32()
+    let week = match std.time.weekday(d.date) { .Mon => 0u32, .Tue => 1u32, .Wed => 2u32, .Thu => 3u32, .Fri => 4u32, .Sat => 5u32, .Sun => 6u32 }
+    let evening = midnight + 18u32 * 3600u32
+    match n {
+        0 => now + 3u32 * 3600u32
+        1 => if now < evening { evening } else { evening + day }
+        2 => midnight + day + 8u32 * 3600u32
+        3 => midnight + (if week < 5u32 { 5u32 - week } else { 12u32 - week }) * day + 9u32 * 3600u32
+        _ => midnight + (7u32 - week) * day + 8u32 * 3600u32
+    }
+}
+
+@derive(Copy, Eq, Show) pub enum Field { To, Cc, Subject, Body, Search, Order }

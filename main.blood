@@ -1,0 +1,156 @@
+/// BloodHuman: Gmail at the speed of the keyboard, in one small Blood program.
+namespace bloodhuman
+
+const USAGE: str = "BloodHuman, a tiny Gmail client.\n\n  bloodhuman          open your mail\n  bloodhuman --demo   open a made-up mailbox, with no account and no network\n  bloodhuman --keys K the same mailbox, pressing the keys in K; ^ holds Command for the next one\n  bloodhuman --time   the same mailbox, pressing its own keys and timing each one\n"
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, Cocoa, Mac, Wire.Curl } {
+        let demo = false
+        let time = false
+        let keys: Option<str> = .None
+        for a in std.os.args() {
+            if keys is .Some("") { keys = .Some(a.clone()); continue }
+            if a == "--keys" { demo = true; keys = .Some("") }
+            if a == "--demo" { demo = true }
+            if a == "--time" { demo = true; time = true }
+            if a == "--help" { let _ = try std.sys.Stdio.write_out(USAGE); return 0u8 }
+        }
+        let born = std.sys.Clock.now()
+        let s = State {}
+        s.set_time()
+        if demo { s.fill_demo(200); s.linked = true; s.prefetch() } else { s.open_cache() }
+        let pool = Cocoa.pool_push()
+        let d = Desk.open(s.w, s.h)
+        Cocoa.pool_pop(move pool)
+        if time { return time_keys(mut d, mut s, born) }
+        run(mut d, mut s, demo, keys ?? "")
+    }
+}
+
+fn State.set_time(mut s: State) needs { std.sys.Clock } {
+    let t = std.sys.Clock.wall()
+    s.now = (t.ns / 1_000_000_000).to_u32()
+    s.zone = std.sys.Clock.zone_offset(t) ?? 0
+}
+
+fn State.open_cache(mut s: State) needs { std.sys.Env, std.sys.Fs } {
+    let raw: Option<Vec<u8>> = try std.sys.Fs.read("${home()}/mail")
+    if raw is .Some(data) {
+        if Store.load(data) is .Some(got) { let (store, pending) = move got; s.store = move store; s.pending = move pending }
+    }
+    s.relist(0)
+}
+
+/// Only the owner may read the cache: it holds mail. The folder may be older than BloodHuman and open to
+/// others, so the file is closed to them too. It is written whole and then put in place.
+fn State.save_cache(mut s: State) needs { std.sys.Env, std.sys.Fs } {
+    let dir = home()
+    let _ = try std.sys.Fs.create_dir_mode(dir, 0o700u32)
+    let ops = s.pending.clone()
+    let data = s.store.save(ops)
+    let _ = try {
+        let f = std.sys.Fs.open_mode_os(std.path.OsPath.from_str("${dir}/mail.new"), .ReadWriteCreateTrunc, 0o600u32)?
+        defer std.sys.Fs.close_quiet(move f)
+        std.sys.Fs.write_all(f, data)?
+        std.sys.Fs.sync(f, .Stable)?
+        std.sys.Fs.rename("${dir}/mail.new", "${dir}/mail")?
+    }
+    s.save = false
+}
+
+/// Run until the window closes, with the two workers beside it.
+fn run(mut d: Desk, mut s: State, demo: bool, keys: str) -> u8
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.tasks.Tasks, Cocoa, Mac, Wire } {
+    let inbox: std.sync.Channel<Job> = std.sync.Channel.unbounded()
+    let person: std.sync.Channel<Job> = std.sync.Channel.unbounded()
+    let news: std.sync.Channel<News> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move inbox)
+    defer std.sync.Channel.release(move person)
+    defer std.sync.Channel.release(move news)
+    if demo { turns(mut d, mut s, true, keys, inbox, person, news); return 0u8 }
+    s.refresh()
+    let dir = home()
+    provide { Bell.Mac } {
+        scope {
+            let a = fork { keep_inbox(Session {}, inbox, news, dir) }
+            let b = fork { answer_person(Session {}, person, news, dir) }
+            turns(mut d, mut s, false, "", inbox, person, news)
+            // The workers may be waiting on the network. Everything is saved, so do not wait for them.
+            std.sys.Process.exit(0u8)
+            std.tasks.Task.cancel(move a)
+            std.tasks.Task.cancel(move b)
+        }
+    }
+    0u8
+}
+
+fn turns(mut d: Desk, mut s: State, demo: bool, keys: str, inbox: std.sync.Channel<Job>, person: std.sync.Channel<Job>, news: std.sync.Channel<News>)
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, Cocoa, Mac } {
+    let saved = s.now
+    let loaded = false
+    let changed = true
+    let at: u64 = 0
+    while !s.quit {
+        let pool = Cocoa.pool_push()
+        if changed { d.show(mut s) }
+        // Only a countdown needs a clock. The rest of the time nothing runs until something happens.
+        let lively = s.toast.len > 0 || s.outbox is .Some(_)
+        if at < keys.len {
+            let cmd = keys[at..keys.len].starts_with("^")
+            if cmd { at += 1 }
+            let end = char_end(std.bytes.of_str(keys), at)
+            d.type_key(keys[at..end], cmd)
+            at = end
+            let _ = d.turn(mut s, 0.05)
+            changed = d.turn(mut s, 0.1) || true
+        } else { changed = d.turn(mut s, if lively { 0.5 } else { 30.0 }) }
+        s.set_time()
+        on(mut s, .Tick)
+        if lively { changed = true }
+        while true {
+            let next = news.try_recv()
+            let .Ok(n) = move next else { break }
+            s.hear(move n)
+            changed = true
+        }
+        if demo && (s.person_jobs.len() > 0 || s.inbox_jobs.len() > 0) { s.answer_demo(); changed = true }
+        for j in std.mem.take(mut s.inbox_jobs) { let _ = inbox.send(j.clone()) }
+        for j in std.mem.take(mut s.person_jobs) { let _ = person.send(j.clone()) }
+        if s.then is .Some(a) && s.letters() is .Some(_) { on(mut s, .Do(a)); changed = true }
+        if s.visit.len > 0 { let _ = run_tool("/usr/bin/open", [s.visit.clone()], ""); s.visit = "" }
+        if !demo && s.save && (s.quit || s.now > saved + 5u32) { s.save_cache(); saved = s.now }
+        // Starting up and reading the mailbox leave freed memory behind. Give it back, once.
+        if !loaded && !s.busy { let _ = Mac.relief(.None, 0); loaded = true }
+        Cocoa.pool_pop(move pool)
+    }
+}
+
+/// Press keys and time each one from the key to the finished picture.
+fn time_keys(mut d: Desk, mut s: State, born: u64) -> u8 needs { std.sys.Clock, std.sys.Stdio, Cocoa, Mac } {
+    let report = "Window made: ${(std.sys.Clock.now() - born) / 1000} us\n"
+    d.show(mut s)
+    report.push("First picture: ${(std.sys.Clock.now() - born) / 1000} us\n")
+    let steps: [(str, u32, u64); 3] = [("Next thread", 'j', 100), ("Open a thread", ENTER, 20), ("Mark done", 'e', 40)]
+    for step in steps {
+        let (name, key, times) = step
+        let took: Vec<u64> = []
+        for _ in 0..times {
+            let pool = Cocoa.pool_push()
+            s.answer_demo()
+            let _ = d.turn(mut s, 0.0)
+            let from = std.sys.Clock.now()
+            if press(s, key, false, false, false) is .Do(m) { on(mut s, m) }
+            s.answer_demo()
+            d.show(mut s)
+            let t = std.sys.Clock.now() - from
+            let at: u64 = 0
+            while at < took.len() && took[at] < t { at += 1 }
+            let _ = try took.insert(at, t)
+            if key == ENTER { on(mut s, .Do(.Back)); on(mut s, .Do(.Down)); d.show(mut s) }
+            Cocoa.pool_pop(move pool)
+        }
+        report.push("${name}: ${took[took.len() / 2] / 1000} us, slowest ${took[took.len() - 1] / 1000} us\n")
+    }
+    let _ = try std.sys.Stdio.write_out(report)
+    0u8
+}

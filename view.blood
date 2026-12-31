@@ -1,0 +1,339 @@
+/// How it looks, and what the keyboard and the mouse mean. Gray text and boxes, plus a few spots of
+/// colour. Nothing here knows about the Mac, so all of it runs in tests.
+namespace bloodhuman
+
+const BG: u8 = 14u8
+const PANEL: u8 = 27u8
+const EDGE: u8 = 43u8
+const PICK: u8 = 31u8
+const INK: u8 = 237u8
+const SOFT: u8 = 157u8
+const FAINT: u8 = 102u8
+pub const BLOOD: u32 = 0xE5484Du32
+
+/// How a run of text is set.
+@derive(Copy, Eq)
+pub struct Look { gray: u8, size: u8, bold: bool = false, link: bool = false }
+pub struct Run { text: str, look: Look }
+/// One line of text, centred on `y` and cut to `w`. It ends at `x` when `right` is set.
+pub struct Line { x: f32, y: f32, w: f32, right: bool, runs: Vec<Run> }
+@derive(Copy, Eq)
+pub struct Area { x: f32, y: f32, w: f32, h: f32 }
+@derive(Copy) pub struct Slab { at: Area, round: f32, gray: u8 }
+@derive(Copy) pub struct Spot { at: Area, round: f32, color: u32 }
+@derive(Copy, Eq) pub enum Tap { Row(u64), Tab(Split), Do(Act), Pick(u64) }
+@derive(Copy) pub struct Hit { at: Area, tap: Tap }
+
+/// What is drawn, back to front.
+pub enum Item { Box(Slab), Text(Line) }
+
+/// One surface: the window, or the panel on top of it. Spots lie above everything else.
+pub struct Scene { at: Area, bg: u8, round: f32 = 0.0, items: Vec<Item> = [], spots: Vec<Spot> = [], hits: Vec<Hit> = [] }
+
+pub fn Area.holds(a: Area, x: f32, y: f32) -> bool { x >= a.x && x < a.x + a.w && y >= a.y && y < a.y + a.h }
+fn look(gray: u8, size: u8) -> Look { Look { gray, size } }
+fn bold(gray: u8, size: u8) -> Look { Look { gray, size, bold: true } }
+fn Scene.text(mut c: Scene, x: f32, y: f32, w: f32, t: str, l: Look) { c.items.push(.Text(Line { x, y, w, right: false, runs: [Run { text: t.clone(), look: l }] })) }
+fn Scene.end(mut c: Scene, x: f32, y: f32, t: str, l: Look) { c.items.push(.Text(Line { x, y, w: 400.0, right: true, runs: [Run { text: t.clone(), look: l }] })) }
+
+const SIDE: f32 = 28.0
+
+pub fn draw(s: State) -> Scene {
+    let c = Scene { at: Area { x: 0.0, y: 0.0, w: s.w, h: s.h }, bg: BG }
+    if s.screen == .List && s.view.len() > 0 { rows(mut c, s) }
+    header(mut c, s)
+    match s.screen {
+        .List => if s.view.len() == 0 { empty(mut c, s) }
+        .Reader => if s.letters() is .None {
+            let why: str = if s.failed.len > 0 { s.failed.clone() } else if s.linked { "Opening" } else { "You are offline, and this thread was not opened before." }
+            c.text(s.margin(), s.h / 2.0, s.column(), why, look(SOFT, 14u8))
+        }
+        .Compose => {
+            let y = TOP
+            for name in ["To", "Cc", "Subject"] { c.text(s.margin(), y + FIELD / 2.0, 60.0, name, look(FAINT, 13u8)); y += FIELD }
+            c.items.push(.Box(Slab { at: Area { x: s.margin(), y: y + 4.0, w: s.column(), h: 1.0 }, round: 0.0, gray: EDGE }))
+        }
+    }
+    footer(mut c, s)
+    c
+}
+
+/// Where the column of text starts.
+pub fn State.margin(s: State) -> f32 { (s.w - s.column()) / 2.0 }
+pub const FIELD: f32 = 32.0
+
+/// Where the text field `f` sits in the window.
+pub fn State.place(s: State, f: Field) -> Area {
+    let line: f32 = match f { .Cc => 1.0, .Subject => 2.0, _ => 0.0 }
+    match f {
+        .Search => Area { x: SIDE + 18.0, y: MID - 13.0, w: s.w - 180.0, h: 24.0 }
+        .Order => Area { x: (s.w - 520.0) / 2.0 + 20.0, y: 110.0 + 17.0, w: 480.0, h: 22.0 }
+        .Body => { let y = if s.screen == .Compose { TOP + FIELD * 3.0 + 6.0 } else { TOP }; Area { x: 0.0, y, w: s.w, h: s.h - FOOT - y } }
+        _ => Area { x: s.margin() + 62.0, y: TOP + FIELD * line + 6.0, w: s.column() - 62.0, h: 20.0 }
+    }
+}
+
+/// The middle of the header, clear of the window's own buttons.
+const MID: f32 = 38.0
+
+fn header(mut c: Scene, s: State) {
+    if s.screen == .Reader {
+        let title: str = ""
+        if s.store.find(s.reading) is .Some(i) { title = s.title(s.store.rows[i]) }
+        c.text(SIDE, MID, 20.0, "‹", look(FAINT, 18u8))
+        c.hits.push(Hit { at: Area { x: 0.0, y: MID - 14.0, w: 48.0, h: 28.0 }, tap: .Do(.Back) })
+        c.text(SIDE + 20.0, MID, s.w - 200.0, title, bold(INK, 18u8))
+        c.end(s.w - SIDE, MID, "${s.cur + 1} of ${s.view.len()}", look(FAINT, 13u8))
+    } else if s.screen == .Compose { c.text(s.margin(), MID, 300.0, if s.draft.thread != 0 { "Reply" } else { "New message" }, bold(INK, 18u8)) }
+    else if s.panel == .Search || s.searching() {
+        c.text(SIDE, MID, 20.0, "/", bold(INK, 18u8))
+        if s.panel != .Search { c.text(SIDE + 20.0, MID, s.w - 200.0, s.query, look(INK, 18u8)) }
+        c.end(s.w - SIDE, MID, "${s.view.len()} found", look(FAINT, 13u8))
+    } else {
+        let n = s.store.unread()
+        let x = SIDE
+        let tabs: [(str, Split, u64, f32); 3] = [("Important", Split.Important, n[0], 82.0), ("Newsletters", Split.Newsletters, n[1], 94.0), ("Other", Split.Other, n[2], 44.0)]
+        for t in tabs {
+            let (name, split, unread, wide) = t
+            let on = split == s.split
+            let runs: Vec<Run> = [Run { text: name.clone(), look: bold(if on { INK } else { FAINT }, 15u8) }]
+            if unread > 0 { runs.push(Run { text: "  ${unread}", look: bold(if on { SOFT } else { FAINT }, 12u8) }) }
+            c.items.push(.Text(Line { x, y: MID, w: wide + 40.0, right: false, runs }))
+            if on { c.spots.push(Spot { at: Area { x, y: MID + 14.0, w: 18.0, h: 2.0 }, round: 1.0, color: BLOOD }) }
+            c.hits.push(Hit { at: Area { x: x - 8.0, y: MID - 14.0, w: wide + 44.0, h: 30.0 }, tap: .Tab(split) })
+            x += wide + 50.0
+        }
+    }
+}
+
+fn State.title(s: State, r: Row) -> str {
+    let t: str = s.store.subject(r).to_owned()
+    if t.len == 0 { "(no subject)" } else { move t }
+}
+
+fn empty(mut c: Scene, s: State) {
+    let (title, lines): (str, Vec<str>) = if s.store.rows.len() == 0 && s.sign_in != .No {
+        match s.sign_in {
+            .Client => ("One thing first", [
+                "BloodHuman talks straight to Gmail, so it uses a Google key of your own."
+                "Make a \"Desktop app\" OAuth client in Google Cloud and turn on the Gmail API."
+                "Save its JSON file as ~/.bloodhuman/client.json, then press Enter."
+            ])
+            .Browser => ("Waiting for Google", ["Finish signing in in your browser."])
+            _ => ("Sign in to Gmail", ["Press Enter to sign in with Google in your browser.", s.trouble.clone()])
+        }
+    } else if s.searching() { ("Nothing here", ["Press Enter in the search to look through all of Gmail."]) }
+    else if s.busy && s.store.rows.len() == 0 { ("Loading your mail", []) }
+    else { ("All clear", ["Nothing left in this split."]) }
+    let y = s.h * 0.4
+    c.text(s.margin(), y, s.column(), title, bold(INK, 22u8))
+    for l in lines { y += 26.0; c.text(s.margin(), y, s.column(), l, look(SOFT, 14u8)) }
+}
+
+fn rows(mut c: Scene, s: State) {
+    let first = (s.off / ROW).to_u64()
+    let end = std.num.min(s.view.len(), first + (s.list_height() / ROW).to_u64() + 2)
+    for i in first..end {
+        let r = s.store.rows[s.view[i].to_u64()]
+        let top = TOP + i.to_f32() * ROW - s.off
+        let y = top + ROW / 2.0
+        let new = r.has(UNREAD)
+        c.hits.push(Hit { at: Area { x: 0.0, y: top, w: s.w, h: ROW }, tap: .Row(i) })
+        if i == s.cur {
+            c.items.push(.Box(Slab { at: Area { x: 0.0, y: top, w: s.w, h: ROW }, round: 0.0, gray: PICK }))
+            let from = std.num.max(top, TOP)
+            c.spots.push(Spot { at: Area { x: 0.0, y: from, w: 3.0, h: std.num.min(top + ROW, s.h - FOOT) - from }, round: 0.0, color: BLOOD })
+        }
+        if has_id(s.marks, r.id) { c.items.push(.Box(Slab { at: Area { x: 14.0, y: y - 4.0, w: 8.0, h: 8.0 }, round: 2.0, gray: INK })) }
+        else if new && y > TOP + 3.0 && y < s.h - FOOT - 3.0 { c.spots.push(Spot { at: Area { x: 15.0, y: y - 3.5, w: 7.0, h: 7.0 }, round: 3.5, color: BLOOD }) }
+        if r.has(STARRED) { c.end(s.w - 98.0, y, "★", look(INK, 12u8)) }
+        let main = if new { bold(INK, 13u8) } else { look(SOFT, 13u8) }
+        let who: Vec<Run> = [Run { text: s.store.name(r).to_owned(), look: main }]
+        if r.count > 1u8 { who.push(Run { text: "  ${r.count}", look: look(FAINT, 12u8) }) }
+        c.items.push(.Text(Line { x: 32.0, y, w: 180.0, right: false, runs: who }))
+        c.items.push(.Text(Line { x: 228.0, y, w: s.w - 228.0 - 120.0, right: false, runs: [
+            Run { text: s.title(r), look: main }, Run { text: "   ${s.store.snippet(r)}", look: look(FAINT, 13u8) }
+        ] }))
+        c.end(s.w - SIDE, y, when(r.when(), s.now, s.zone), look(if new { SOFT } else { FAINT }, 12u8))
+    }
+    // Cover the rows that are half scrolled away.
+    c.items.push(.Box(Slab { at: Area { x: 0.0, y: 0.0, w: s.w, h: TOP }, round: 0.0, gray: BG }))
+    c.items.push(.Box(Slab { at: Area { x: 0.0, y: s.h - FOOT, w: s.w, h: FOOT }, round: 0.0, gray: BG }))
+    if s.off > 0.0 { c.items.push(.Box(Slab { at: Area { x: 0.0, y: TOP - 1.0, w: s.w, h: 1.0 }, round: 0.0, gray: EDGE })) }
+}
+
+fn footer(mut c: Scene, s: State) {
+    let hints = match s.screen {
+        .Compose => "⌘↵ Send|Esc Close|⌘K Commands"
+        .Reader => "E Done|H Snooze|R Reply|J/K Next, previous|Esc Back|⌘K Commands"
+        .List => "E Done|H Snooze|↵ Open|C Compose|/ Search|⌘K Commands"
+    }
+    let runs: Vec<Run> = []
+    for h in std.text.split(hints, "|") {
+        let cut = seek(h, " ") ?? 0
+        runs.push(Run { text: h[0..cut].clone(), look: bold(SOFT, 11u8) })
+        runs.push(Run { text: "${h[cut..h.len]}     ", look: look(FAINT, 11u8) })
+    }
+    let y = s.h - FOOT / 2.0
+    c.items.push(.Text(Line { x: SIDE, y, w: s.w * 0.6, right: false, runs }))
+    // Old mail stays on screen when Google ends the sign-in, so say that it has.
+    let out = s.sign_in is .Ask | .Client
+    let state: str = if s.trouble.len > 0 { s.trouble.clone() } else if out { "Signed out: press ⌘K, then Sign in to Google" }
+        else if s.busy { "Checking mail" } else if s.pending.len() > 0 { "${s.pending.len()} to send to Gmail" } else { s.me.clone() }
+    c.end(s.w - SIDE, y, state, look(if s.trouble.len > 0 || out { INK } else { FAINT }, 11u8))
+}
+
+const CHOICE: f32 = 34.0
+
+/// What floats above the window: the commands, the snooze times, or a short message.
+pub fn float(s: State) -> Option<Scene> {
+    if s.panel == .Palette {
+        let shown = s.orders()
+        let from = if s.pick >= 9 { s.pick - 8 } else { 0 }
+        let end = std.num.min(shown.len(), from + 9)
+        let c = panel(s, 520.0, 58.0 + (end - from).to_f32() * CHOICE)
+        for i in from..end {
+            let (_, name, key) = ORDERS[shown[i]]
+            choice(mut c, 50.0 + (i - from).to_f32() * CHOICE, i, i == s.pick, name, key)
+        }
+        return .Some(move c)
+    }
+    if s.panel == .Snooze {
+        let c = panel(s, 420.0, 48.0 + NAPS.len().to_f32() * CHOICE)
+        c.text(20.0, 22.0, 200.0, "Snooze until", bold(FAINT, 12u8))
+        for i in 0..NAPS.len() { choice(mut c, 40.0 + i.to_f32() * CHOICE, i, i == s.pick, NAPS[i], when_long(nap(i, s.now, s.zone), s.zone)) }
+        return .Some(move c)
+    }
+    let waiting = s.outbox is .Some(_) && s.toast.len == 0
+    let text: str = if waiting { "Sending in ${s.send_at.saturating_sub(s.now)} s" } else { s.toast.clone() }
+    if text.len == 0 { return .None }
+    let undo = (s.offer || waiting) && s.screen != .Compose
+    let w = std.num.min(std.num.max(text.len.to_f32() * 7.2 + if undo { 110.0 } else { 40.0 }, 200.0), s.w - 40.0)
+    let c = Scene { at: Area { x: (s.w - w) / 2.0, y: s.h - FOOT - 52.0, w, h: 38.0 }, bg: INK, round: 9.0 }
+    c.text(18.0, 19.0, w - if undo { 90.0 } else { 30.0 }, text, bold(24u8, 13u8))
+    if undo { c.end(w - 16.0, 19.0, "Undo  Z", bold(110u8, 13u8)); c.hits.push(Hit { at: Area { x: 0.0, y: 0.0, w, h: 38.0 }, tap: .Do(.Undo) }) }
+    .Some(move c)
+}
+
+fn panel(s: State, w: f32, h: f32) -> Scene { Scene { at: Area { x: (s.w - w) / 2.0, y: 110.0, w, h }, bg: PANEL, round: 12.0 } }
+
+fn choice(mut c: Scene, top: f32, i: u64, on: bool, name: str, note: str) {
+    let at = Area { x: 8.0, y: top, w: c.at.w - 16.0, h: CHOICE }
+    if on { c.items.push(.Box(Slab { at, round: 7.0, gray: EDGE })) }
+    c.text(20.0, top + CHOICE / 2.0, 260.0, name, look(if on { INK } else { SOFT }, 14u8))
+    c.end(c.at.w - 20.0, top + CHOICE / 2.0, note, look(FAINT, 12u8))
+    c.hits.push(Hit { at, tap: .Pick(i) })
+}
+
+/// The open thread as one text.
+pub fn letter(s: State) -> Vec<Run> {
+    let out: Vec<Run> = []
+    let .Some(o) = s.letters() else { return out }
+    let body = look(214u8, 14u8)
+    let letters = s.opened[o].letters
+    for i in 0..letters.len() {
+        let l = letters[i]
+        out.push(Run { text: if l.mine { "Me" } else { l.from.clone() }, look: bold(INK, 14u8) })
+        out.push(Run { text: "   to ${l.to}   ${when_long(l.ts, s.zone)}${if l.files.len > 0 { "   files: " } else { "" }}${l.files}\n\n", look: look(FAINT, 12u8) })
+        push_links(mut out, l.text[0..if s.quotes { l.text.len } else { l.quote }].trim_end(), body)
+        if l.quote < l.text.len && !s.quotes { out.push(Run { text: "\n\nPress O to show the quoted text", look: look(FAINT, 12u8) }) }
+        out.push(Run { text: if i + 1 < letters.len() { "\n\n\n" } else { "\n" }, look: body })
+    }
+    out
+}
+
+fn one_of(c: u8, set: [u8]) -> bool {
+    for x in set { if x == c { return true } }
+    false
+}
+
+/// `t` with its web addresses set apart, so they can be clicked.
+fn push_links(mut out: Vec<Run>, t: str, body: Look) {
+    let from: u64 = 0
+    let next: u64 = 0
+    let b = std.bytes.of_str(t)
+    while seek(t[next..t.len], "http") is .Some(rel) {
+        let at = next + rel
+        next = at + 4
+        // Only a whole address counts; anything else is ordinary text.
+        if !t[next..t.len].starts_with("://") && !t[next..t.len].starts_with("s://") { continue }
+        let end = at
+        while end < b.len() && b[end] > 32u8 && !one_of(b[end], b"<>\")]") { end += 1 }
+        while end > at && one_of(b[end - 1], b".,;:!?") { end -= 1 }
+        if at > from { out.push(Run { text: t[from..at].clone(), look: body }) }
+        out.push(Run { text: t[at..end].clone(), look: Look { gray: INK, size: 14u8, link: true } })
+        from = end
+        next = end
+    }
+    if from < b.len() { out.push(Run { text: t[from..t.len].clone(), look: body }) }
+}
+
+// Keys. The numbers are the ones macOS gives keys that have no letter.
+pub const ESC: u32 = 27u32
+pub const ENTER: u32 = 13u32
+pub const UP: u32 = 0xF700u32
+pub const DOWN: u32 = 0xF701u32
+const PAGE_UP: u32 = 0xF72Cu32
+const PAGE_DOWN: u32 = 0xF72Du32
+const HOME: u32 = 0xF729u32
+const END: u32 = 0xF72Bu32
+
+const KEYS: [(u32, Act); 33] = [
+    ('j', .Down), ('k', .Up), ('g', .Top), ('G', .Bottom), ('o', .Quotes), ('e', .Done), ('h', .Snooze), ('s', .Star), ('u', .Read), ('x', .Mark)
+    ('z', .Undo), ('/', .Search), ('c', .Compose), ('r', .Reply), ('a', .ReplyAll), ('f', .Forward), ('b', .Browser), ('#', .Trash), ('?', .Palette)
+    (DOWN, .Down), (UP, .Up), (' ', .PageDown), (PAGE_DOWN, .PageDown), (PAGE_UP, .PageUp), (HOME, .Top), (END, .Bottom), (9u32, .NextSplit), (0x19u32, .PrevSplit)
+    ('J', .Down), ('K', .Up), ('E', .Done), ('R', .Reply), (127u32, .Trash)
+]
+
+/// What a key press is for.
+pub enum Press { Do(Msg), Type, Nothing }
+
+/// `ch` is the key with Shift applied. `other` means Control or Option was down.
+pub fn press(s: State, ch: u32, cmd: bool, shift: bool, other: bool) -> Press {
+    let ch = if ch == 3u32 || ch == 10u32 { ENTER } else { ch }
+    if cmd {
+        return match ch {
+            'k' => .Do(.Do(.Palette)), 'q' | 'w' => .Do(.Do(.Quit)), 'r' => .Do(.Do(.Refresh))
+            'z' if s.panel != .Palette && s.panel != .Search && s.screen != .Compose => .Do(.Do(.Undo))
+            ENTER if s.screen == .Compose && s.panel == .None => .Do(.Do(.Send))
+            _ => .Type
+        }
+    }
+    if ch == ESC { return .Do(.Do(.Back)) }
+    if s.panel != .None {
+        match ch {
+            ENTER => return .Do(.Pick(.None))
+            DOWN | UP => return if s.panel == .Search { .Do(.Do(if ch == DOWN { .Down } else { .Up })) } else { .Do(.PanelMove(ch == DOWN)) }
+            _ => {}
+        }
+        if s.panel != .Snooze { return .Type }
+        if ch == 'j' || ch == 'k' { return .Do(.PanelMove(ch == 'j')) }
+        if ch >= '1' && ch < '1' + NAPS.len().to_u32() { return .Do(.Pick(.Some((ch - '1').to_u64()))) }
+        return .Nothing
+    }
+    if s.screen == .Compose || other { return .Type }
+    if ch == ENTER { return .Do(.Do(if s.sign_in is .Ask | .Client && s.store.rows.len() == 0 { .SignIn } else { .Open })) }
+    if ch == ' ' && shift { return .Do(.Do(.PageUp)) }
+    for k in KEYS { if k.0 == ch { return .Do(.Do(k.1)) } }
+    .Nothing
+}
+
+/// What a click at `x`, `y` means. `.None` leaves it to the Mac's own controls.
+pub fn click(s: State, x: f32, y: f32) -> Option<Msg> {
+    if float(s) is .Some(c) {
+        if c.at.holds(x, y) { return c.hit(x - c.at.x, y - c.at.y) }
+    }
+    if s.panel is .Palette | .Snooze { return .Some(.Do(.Back)) }
+    if s.screen == .List && y >= s.h - FOOT { return .None }
+    let c = draw(s)
+    c.hit(x, y)
+}
+
+fn Scene.hit(c: Scene, x: f32, y: f32) -> Option<Msg> {
+    for h in c.hits {
+        if h.at.holds(x, y) && (h.tap is .Row(_) == false || y >= TOP) {
+            return .Some(match h.tap { .Row(n) => .Row(n), .Tab(t) => .Tab(t), .Do(a) => .Do(a), .Pick(n) => .Pick(.Some(n)) })
+        }
+    }
+    .None
+}

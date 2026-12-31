@@ -1,0 +1,230 @@
+namespace bloodhuman
+
+fn mail(id: u64, ts: u32, split: Split) -> Thread {
+    Thread { id, hist: 1, ts, flags: INBOX | UNREAD, count: 1u8, split, name: "N${id}", email: "n${id}@x.example", subject: "S${id}", snippet: "" }
+}
+fn desk() -> State {
+    let s = State { now: 1_800_000_000u32, linked: true, sign_in: .No, w: 1000.0, h: 700.0 }
+    for i in 1..6 { s.store.put(mail(i, 1_799_999_000u32 - i.to_u32(), .Important)) }
+    s.store.put(mail(9, 1_799_999_000u32, .Other))
+    s.rebuild()
+    s
+}
+fn act(mut s: State, acts: [Act]) { for a in acts { on(mut s, .Do(a)) } }
+fn quits(mut s: State, move m: Msg) -> bool { on(mut s, move m); s.quit }
+fn at(s: State) -> u64 { if s.current() is .Some(r) { r.id } else { 0 } }
+
+test "done moves on to the next thread, and undo brings it back under the cursor" {
+    let s = desk()
+    assert at(s) == 1 && s.view.len() == 5
+    act(mut s, [.Down, .Done])
+    assert at(s) == 3 && s.view.len() == 4
+    assert s.inbox_jobs.len() == 1
+    act(mut s, [.Undo])
+    assert at(s) == 2 && s.view.len() == 5
+    // Bottom of the list: the cursor stays on something real.
+    act(mut s, [.Bottom, .Done])
+    assert at(s) == 4
+    act(mut s, [.Top, .Done, .Done, .Done, .Done])
+    assert s.view.len() == 0 && at(s) == 0
+    act(mut s, [.Done, .Star, .Snooze, .Open, .Reply])
+    assert s.screen == .List && s.panel == .None
+}
+
+test "the cursor never sits on mail of another split" {
+    let s = desk()
+    act(mut s, [.PrevSplit])
+    assert s.split == .Other && at(s) == 9
+    act(mut s, [.NextSplit])
+    assert at(s) == 1
+}
+
+test "a snoozed thread leaves, comes back by itself, and undo returns it at once" {
+    let s = desk()
+    s.snooze(s.now + 60u32)
+    assert s.view.len() == 4
+    s.now += 61u32
+    on(mut s, .Tick)
+    assert s.view.len() == 5
+    s.snooze(s.now + 600u32)
+    assert s.view.len() == 4
+    act(mut s, [.Undo])
+    assert s.view.len() == 5
+}
+
+test "a change Gmail refuses is taken back and said out loud" {
+    let s = desk()
+    act(mut s, [.Done])
+    let op = s.pending[0]
+    s.hear(.Reverted { op, why: "Not allowed" })
+    assert s.view.len() == 5 && s.pending.len() == 0
+    assert s.toast.contains("Not allowed") || s.trouble.contains("Not allowed")
+}
+
+test "mail waits for its undo, goes out once, and comes back when it fails" {
+    let s = desk()
+    act(mut s, [.Compose])
+    s.draft.to = "a@b.example"
+    s.draft.body = "hello"
+    s.draft.touched = true
+    act(mut s, [.Send])
+    assert s.outbox is .Some(_) && s.person_jobs.len() == 0 && s.screen == .List
+    act(mut s, [.Undo])
+    assert s.outbox is .None && s.screen == .Compose && s.draft.body == "hello"
+    act(mut s, [.Send])
+    s.person_jobs.clear()
+    s.now += UNDO_SECONDS
+    on(mut s, .Tick)
+    on(mut s, .Tick)
+    let sent: u64 = 0
+    let jobs = std.mem.take(mut s.person_jobs)
+    for j in jobs { if j is .Send { mail } { sent += 1; s.hear(.NotSent { mail: mail.clone(), why: "no", unsure: false }); break } }
+    assert sent == 1 && s.draft.body == "hello" && s.screen == .Compose
+}
+
+test "a failed mail never overwrites the draft being written" {
+    let s = desk()
+    s.draft.body = "second"
+    s.draft.touched = true
+    s.hear(.NotSent { mail: Outgoing { to: "a@b.example", subject: "one", body: "first" }, why: "no", unsure: false })
+    assert s.draft.body.contains("second") && s.draft.body.contains("first")
+}
+
+test "escape keeps a draft, and quitting asks once before dropping it" {
+    let s = desk()
+    act(mut s, [.Compose])
+    on(mut s, .Body("words"))
+    act(mut s, [.Back])
+    assert s.screen == .List
+    act(mut s, [.Compose])
+    assert s.screen == .Compose && s.draft.body == "words"
+    assert !quits(mut s, .Do(.Quit))
+    assert quits(mut s, .Do(.Quit))
+}
+
+test "quitting sends what is waiting first" {
+    let s = desk()
+    act(mut s, [.Compose])
+    s.draft.to = "a@b.example"
+    act(mut s, [.Send])
+    assert !quits(mut s, .Do(.Quit)) && s.sending
+    s.hear(.Sent)
+    assert quits(mut s, .Tick)
+}
+
+test "reply pressed before the thread has loaded happens when it has" {
+    let s = desk()
+    act(mut s, [.Reply])
+    assert s.then is .Some(.Reply) && s.screen == .Reader
+    act(mut s, [.Back])
+    assert s.then is .None
+}
+
+test "new mail does not move the cursor off its thread" {
+    let s = desk()
+    act(mut s, [.Down, .Down])
+    let was = at(s)
+    s.hear(.Fresh { threads: [mail(50, 1_799_999_999u32, .Important)] })
+    assert at(s) == was && s.view.len() == 6
+}
+
+test "nap times are in the future, on the hour, and in the reader's own zone" {
+    // Thu 31 Dec 2026, 14:03 in New York.
+    let now = 1_798_743_780u32
+    let ny: i64 = -18000
+    assert when_long(nap(1, now, ny), ny) == "Thu, Dec 31 at 6:00 PM"
+    assert when_long(nap(2, now, ny), ny) == "Fri, Jan 1 at 8:00 AM"
+    assert when_long(nap(3, now, ny), ny) == "Sat, Jan 2 at 9:00 AM"
+    assert when_long(nap(4, now, ny), ny) == "Mon, Jan 4 at 8:00 AM"
+    for h in 0..200 { for n in 0..NAPS.len() { let t = now + h.to_u32() * 3600u32; assert nap(n, t, ny) > t } }
+}
+
+test "new mail keeps the page where it was scrolled, and shows itself at the top" {
+    let s = desk()
+    for i in 100..160 { s.store.put(mail(i, 1_799_990_000u32 - i.to_u32(), .Important)) }
+    s.rebuild()
+    s.hear(.Fresh { threads: [mail(50, 1_799_999_999u32, .Important)] })
+    assert at(s) == 1 && s.off == 0.0
+    s.off = 800.0
+    s.hear(.Fresh { threads: [mail(51, 1_800_000_000u32, .Important)] })
+    assert at(s) == 1 && s.off == 800.0 + ROW
+}
+
+fn inbox(s: State, id: u64) -> bool { if s.store.find(id) is .Some(i) { s.store.rows[i].has(INBOX) } else { false } }
+
+test "a key in the reader acts on the open thread, even after a sync took it out of the list" {
+    let s = desk()
+    act(mut s, [.Down, .Open])
+    assert s.reading == 2
+    // Archived on the phone meanwhile.
+    s.hear(.Settled { op: s.pending[0] })
+    s.hear(.Inbox { ids: [1, 3, 4, 5, 9], whole: true })
+    act(mut s, [.Done])
+    assert inbox(s, 3) && s.pending[0] == Op { id: 2, kind: .Archive }
+    // Then the reader moves on to the thread that took its place.
+    assert s.screen == .Reader && s.reading == 3
+}
+
+test "undo takes back a waiting mail before anything done after it" {
+    let s = desk()
+    act(mut s, [.Compose])
+    s.draft.to = "a@b.example"
+    act(mut s, [.Send, .Done])
+    assert s.view.len() == 4
+    act(mut s, [.Undo])
+    assert s.outbox is .None && s.screen == .Compose && s.view.len() == 4
+    act(mut s, [.Discard, .Undo])
+    assert s.view.len() == 5
+}
+
+test "undoing a trash puts the thread back in the inbox on Gmail too" {
+    let s = desk()
+    act(mut s, [.Trash, .Undo])
+    assert s.pending.len() == 3 && s.pending[1].kind == .Untrash && s.pending[2].kind == .Unarchive && inbox(s, 1)
+}
+
+test "reply with no thread under the cursor does nothing" {
+    let s = desk()
+    act(mut s, [.Open, .Back])
+    s.hear(.Opened { id: 1, letters: [Letter { email: "n1@x.example", message_id: "<1>" }] })
+    act(mut s, [.Done, .Done, .Done, .Done, .Done, .Reply])
+    assert s.view.len() == 0 && s.screen == .List && s.then is .None
+}
+
+test "reply goes where the sender asked, and reply all drops nobody" {
+    let s = desk()
+    s.me = "me@x.example"
+    act(mut s, [.Open])
+    let l = Letter { email: "list@x.example", reply_to: "Ann <ann@x.example>", to: "me@x.example, joann@x.example", cc: "ann@x.example, Bo <bo@x.example>", message_id: "<1>" }
+    s.hear(.Opened { id: 1, letters: [l] })
+    act(mut s, [.ReplyAll])
+    assert s.draft.to == "Ann <ann@x.example>" && s.draft.cc == "joann@x.example, bo@x.example"
+    assert others(Letter { email: "joann@x.example", to: "ann@x.example" }, "me@x.example") == "ann@x.example"
+}
+
+test "the same thread arriving again leaves the reader's page alone" {
+    let s = desk()
+    act(mut s, [.Open])
+    s.hear(.Opened { id: 1, letters: [Letter { text: "one" }] })
+    s.layout = false
+    s.hear(.Opened { id: 1, letters: [Letter { text: "one" }] })
+    assert !s.layout
+    s.hear(.Opened { id: 1, letters: [Letter { text: "one" }, Letter { text: "two" }] })
+    assert s.layout
+}
+
+test "a start without a network tries again by itself" {
+    let s = State { now: 1_800_000_000u32 }
+    s.refresh()
+    s.inbox_jobs.clear()
+    s.hear(.Trouble { why: "You are offline." })
+    s.now += 31u32
+    on(mut s, .Tick)
+    assert s.inbox_jobs.len() == 1 && s.busy
+    // Signed out, only the person can help.
+    s.hear(.NeedSignIn { client: false, why: "" })
+    s.inbox_jobs.clear()
+    s.now += 31u32
+    on(mut s, .Tick)
+    assert s.inbox_jobs.len() == 0
+}

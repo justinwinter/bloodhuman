@@ -1,0 +1,132 @@
+/// The keyboard, the mouse and what is on screen, without a window.
+namespace bloodhuman
+
+fn desk_full() -> State {
+    let s = State { now: 1_800_000_000u32, linked: true, sign_in: .No, w: 1100.0, h: 720.0 }
+    s.fill_demo(200)
+    s.answer_demo()
+    s
+}
+/// Press a key. True when the app took it, false when it belongs to a text field.
+fn key(mut s: State, ch: u32) -> bool { hold(mut s, ch, false) }
+fn hold(mut s: State, ch: u32, cmd: bool) -> bool {
+    let p = press(s, ch, cmd, false, false)
+    let mine = !(p is .Type)
+    if move p is .Do(m) { on(mut s, move m) }
+    s.answer_demo()
+    mine
+}
+fn tap(mut s: State, x: f32, y: f32) { if click(s, x, y) is .Some(m) { on(mut s, m) }; s.answer_demo() }
+/// Everything written on a surface.
+fn read(c: Scene) -> str {
+    let out: str = ""
+    for i in c.items { if i is .Text(l) { for r in l.runs { out.push(r.text) }; out.push("\n") } }
+    out
+}
+
+test "one key does one thing in the list" {
+    let s = desk_full()
+    let n = s.view.len()
+    assert key(mut s, 'j') && key(mut s, DOWN) && s.cur == 2
+    let _ = key(mut s, 'e')
+    assert s.view.len() == n - 1 && s.cur == 2
+    assert float(s) is .Some(c) && read(c).contains("Undo")
+    let _ = key(mut s, 'z')
+    assert s.view.len() == n
+    let _ = key(mut s, 9u32)
+    assert s.split == .Newsletters
+    // A key with no meaning is swallowed, so the Mac does not beep.
+    assert key(mut s, 'q') && s.split == .Newsletters
+}
+
+test "the list scrolls, a click opens a row, and nothing under the header can be clicked" {
+    let s = desk_full()
+    on(mut s, .Wheel(200.0))
+    assert s.off == 200.0 && s.cur == 0
+    on(mut s, .Wheel(10.0))
+    tap(mut s, 700.0, TOP - 4.0)
+    assert s.screen == .List
+    tap(mut s, 500.0, TOP + ROW * 1.5)
+    assert s.screen == .Reader && s.cur == 6
+    assert key(mut s, ESC) && s.screen == .List
+}
+
+test "a reply opens with the keyboard in the letter, and letters go to the letter" {
+    let s = desk_full()
+    let _ = key(mut s, ENTER)
+    let _ = key(mut s, 'r')
+    assert s.screen == .Compose && s.focus == .Some(.Body)
+    assert !key(mut s, 'j') && !key(mut s, ENTER) && !key(mut s, 9u32) && !key(mut s, ' ')
+    on(mut s, .Body("Yes.${s.draft.body}"))
+    assert s.draft.touched && s.draft.to.contains("@")
+    assert hold(mut s, ENTER, true)
+    assert s.outbox is .Some(_) && s.screen == .Reader
+}
+
+test "the palette and search take arrows, letters and Enter" {
+    let s = desk_full()
+    let _ = hold(mut s, 'k', true)
+    assert s.focus == .Some(.Order) && !key(mut s, 's')
+    let _ = key(mut s, DOWN)
+    assert s.pick == 1
+    let _ = key(mut s, ENTER)
+    assert s.panel == .Snooze
+    assert key(mut s, 'j') && s.pick == 1 && key(mut s, '9')
+    let _ = key(mut s, ESC)
+    let _ = key(mut s, '/')
+    assert !key(mut s, 'b')
+    on(mut s, .Query("budget"))
+    assert s.view.len() > 0
+    let _ = key(mut s, DOWN)
+    assert s.cur == 1
+    let _ = key(mut s, ENTER)
+    assert s.panel == .None && s.searching()
+    let _ = key(mut s, ESC)
+    assert !s.searching()
+    let _ = key(mut s, 'h')
+    tap(mut s, 20.0, 700.0)
+    assert s.panel == .None && s.screen == .List
+}
+
+test "a new mail takes text only through its fields, and the draft can be thrown away" {
+    let s = desk_full()
+    let _ = key(mut s, 'c')
+    assert s.focus == .Some(.To)
+    on(mut s, .To("ann@b.example"))
+    let _ = hold(mut s, 'k', true)
+    on(mut s, .Order("disc"))
+    let _ = key(mut s, ENTER)
+    assert s.screen == .List && !s.draft.touched
+}
+
+test "web addresses in a letter are links, and nothing of the letter is lost" {
+    let t = "See https://a.example/x?y=1. Or (http://b.example), not httpx or http."
+    let out: Vec<Run> = []
+    push_links(mut out, t, Look { gray: 1u8, size: 1u8 })
+    let all: str = ""
+    let links: Vec<str> = []
+    for r in out { all.push(r.text); if r.look.link { links.push(r.text.clone()) } }
+    assert all == t && links == ["https://a.example/x?y=1", "http://b.example"]
+}
+
+test "every screen draws at every size" {
+    let sizes: [(f32, f32); 3] = [(640.0, 420.0), (1100.0, 720.0), (2560.0, 1440.0)]
+    for size in sizes {
+        let s = desk_full()
+        on(mut s, .Size { w: size.0, h: size.1 })
+        let keys: Vec<u32> = ['j', 'x', ENTER, ESC, 'h', ESC, 'c', ESC, '/', ESC, 'G', '?', ESC]
+        for k in keys {
+            let _ = key(mut s, k)
+            for i in draw(s).items { if i is .Text(l) { assert l.x >= 0.0 && l.x <= s.w && l.w > 0.0 } }
+            let _ = float(s)
+        }
+    }
+}
+
+test "old mail on screen never hides that Google signed the person out" {
+    let s = desk_full()
+    s.hear(.NeedSignIn { client: false, why: "" })
+    assert read(draw(s)).contains("Signed out")
+    s.hear(.Hello { email: "me@x.example" })
+    assert !read(draw(s)).contains("Signed out")
+}

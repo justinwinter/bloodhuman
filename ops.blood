@@ -1,0 +1,60 @@
+/// Every change to a thread, what it does to the row, what it asks of Gmail, and how to take it back.
+namespace bloodhuman
+
+@derive(Copy, Eq, Show)
+pub enum Kind { Archive, Unarchive, Trash, Untrash, Read, Unread, Star, Unstar }
+
+@derive(Copy, Eq, Show)
+pub struct Op { id: u64, kind: Kind }
+
+fn Kind.code(k: Kind) -> u8 {
+    match k { .Archive => 0u8, .Unarchive => 1u8, .Trash => 2u8, .Untrash => 3u8, .Read => 4u8, .Unread => 5u8, .Star => 6u8, .Unstar => 7u8 }
+}
+
+fn Kind.from_code(c: u8) -> Option<Kind> {
+    match c {
+        0u8 => .Some(.Archive), 1u8 => .Some(.Unarchive), 2u8 => .Some(.Trash), 3u8 => .Some(.Untrash)
+        4u8 => .Some(.Read), 5u8 => .Some(.Unread), 6u8 => .Some(.Star), 7u8 => .Some(.Unstar)
+        _ => .None
+    }
+}
+
+pub fn Kind.inverse(k: Kind) -> Kind {
+    match k {
+        .Archive => .Unarchive, .Unarchive => .Archive, .Trash => .Untrash, .Untrash => .Trash
+        .Read => .Unread, .Unread => .Read, .Star => .Unstar, .Unstar => .Star
+    }
+}
+
+pub fn Kind.done(k: Kind) -> str {
+    match k {
+        .Archive => "Marked done", .Unarchive => "Moved to inbox", .Trash => "Moved to trash", .Untrash => "Restored"
+        .Read => "Marked read", .Unread => "Marked unread", .Star => "Starred", .Unstar => "Star removed"
+    }
+}
+
+/// Show the change at once, before Gmail has heard of it.
+pub fn Row.apply(mut r: Row, k: Kind) {
+    match k {
+        .Archive | .Trash => { r.set(INBOX, false); if r.has(WOKE) { r.snooze = 0u32; r.set(WOKE, false) } }
+        .Unarchive | .Untrash => r.set(INBOX, true)
+        .Read => r.set(UNREAD, false)
+        .Unread => r.set(UNREAD, true)
+        .Star => r.set(STARRED, true)
+        .Unstar => r.set(STARRED, false)
+    }
+}
+
+/// The Gmail call for a change: the path after `/threads/ID/` and the JSON body.
+pub fn Kind.request(k: Kind) -> (str, str) {
+    match k {
+        .Archive => ("modify", r#"{"removeLabelIds":["INBOX"]}"#)
+        .Unarchive => ("modify", r#"{"addLabelIds":["INBOX"]}"#)
+        .Trash => ("trash", "")
+        .Untrash => ("untrash", "")
+        .Read => ("modify", r#"{"removeLabelIds":["UNREAD"]}"#)
+        .Unread => ("modify", r#"{"addLabelIds":["UNREAD"]}"#)
+        .Star => ("modify", r#"{"addLabelIds":["STARRED"]}"#)
+        .Unstar => ("modify", r#"{"removeLabelIds":["STARRED"]}"#)
+    }
+}

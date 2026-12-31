@@ -1,0 +1,37 @@
+namespace bloodhuman
+
+test "only our own answer is taken" {
+    assert read_answer("GET /?state=abc&code=4%2F0x&scope=y HTTP/1.1\r\n", "abc") == .Some("4/0x")
+    assert read_answer("GET /?state=zzz&code=4 HTTP/1.1\r\n", "abc") is .None
+    assert read_answer("GET /favicon.ico HTTP/1.1\r\n", "abc") is .None
+    assert read_answer("GET /?state=abc&error=access_denied HTTP/1.1\r\n", "abc") == .Some("")
+    assert read_answer("", "abc") is .None
+}
+
+layer Wire.Tokens: Wire {
+    fn call(req: Req) -> Resp {
+        if req.body.contains("refresh_token=dead") { return Resp { status: 400, body: "{\"error\":\"invalid_grant\"}" } }
+        if req.body.contains("a%26b") { return Resp { status: 200, body: "{\"access_token\":\"T\",\"expires_in\":3600}" } }
+        Resp {}
+    }
+}
+
+test "tokens renew, end and survive being offline" {
+    provide { Wire.Tokens, std.sys.Clock.Fixed } {
+        let s = Session { refresh: "a&b" }
+        assert s.token() is .Ok(t) && t == "T"
+        let gone = Session { refresh: "dead" }
+        assert gone.token() is .Err(.SignIn)
+        let off = Session { refresh: "x" }
+        assert off.token() is .Err(.Offline)
+        let new = Session {}
+        assert new.token() is .Err(.SignIn)
+    }
+}
+
+test "form values are escaped, and the answer is read back" {
+    let s: str = ""
+    push_field(mut s, "q", "a b&c=é/~")
+    assert s == "q=a%20b%26c%3D%C3%A9%2F~"
+    assert read_answer("GET /?code=a%20b%26c%3D%C3%A9%2F~%zz%4&state=abc HTTP/1.1\r\n", "abc") == .Some("a b&c=é/~%zz%4")
+}

@@ -1,0 +1,125 @@
+/// Just enough JSON to read what Google sends: look a field up in the text, without building a tree.
+/// Anything missing or malformed reads as empty.
+namespace bloodhuman
+
+@derive(Copy, Eq) struct Span { a: u64, b: u64 }
+
+fn is_gap(c: u8) -> bool { c == ' ' || c == '\n' || c == '\r' || c == '\t' }
+fn skip_gap(b: [u8], i: u64) -> u64 { let i = i; while i < b.len() && is_gap(b[i]) { i += 1 }; i }
+
+/// One past the value that starts at `i`.
+fn value_end(b: [u8], i: u64) -> u64 {
+    let i = i
+    let deep: u64 = 0
+    while i < b.len() {
+        let c = b[i]
+        if c == '"' {
+            i += 1
+            while i < b.len() && b[i] != '"' { i += if b[i] == '\\' { 2 } else { 1 } }
+        } else if c == '{' || c == '[' { deep += 1 }
+        else if c == '}' || c == ']' || c == ',' || c == ':' {
+            if deep == 0 { return i }
+            if c == '}' || c == ']' { deep -= 1; if deep == 0 { return i + 1 } }
+        } else if deep == 0 { while i < b.len() && !is_gap(b[i]) && !one_of(b[i], b",]}") { i += 1 }; return i }
+        i += 1
+        if deep == 0 && c == '"' { break }
+    }
+    std.num.min(i, b.len())
+}
+
+/// The value of `key` in the object `t`, still as JSON.
+pub fn field(t: str, key: str) -> view str {
+    let b = std.bytes.of_str(t)
+    let i = skip_gap(b, 0)
+    if i < b.len() && b[i] == '{' {
+        i = skip_gap(b, i + 1)
+        while i < b.len() && b[i] == '"' {
+            let name = i
+            i = value_end(b, i)
+            let hit = i == name + key.len + 2 && t[name + 1..i - 1] == key
+            i = skip_gap(b, i)
+            if i >= b.len() || b[i] != ':' { break }
+            i = skip_gap(b, i + 1)
+            let from = i
+            i = value_end(b, i)
+            if hit { return t[from..i] }
+            i = skip_gap(b, i)
+            if i >= b.len() || b[i] != ',' { break }
+            i = skip_gap(b, i + 1)
+        }
+    }
+    t[0..0]
+}
+
+/// Where each item of the list `t` is.
+fn items(t: str) -> Vec<Span> {
+    let out: Vec<Span> = []
+    let b = std.bytes.of_str(t)
+    let i = skip_gap(b, 0)
+    if i >= b.len() || b[i] != '[' { return out }
+    i = skip_gap(b, i + 1)
+    while i < b.len() && b[i] != ']' {
+        let a = i
+        i = value_end(b, i)
+        if i == a { break }
+        out.push(Span { a, b: i })
+        i = skip_gap(b, i)
+        if i < b.len() && b[i] == ',' { i = skip_gap(b, i + 1) }
+    }
+    out
+}
+
+/// The text of `key` in `t`: a string without its quotes and escapes, or a number as written.
+pub fn word(t: str, key: str) -> str { plain(field(t, key)) }
+
+fn plain(v: str) -> str {
+    let out: str = ""
+    let b = std.bytes.of_str(v)
+    if b.len() < 2 || b[0] != '"' { if v != "null" { out.push(v) }; return out }
+    let i: u64 = 1
+    let end = b.len() - 1
+    while i < end {
+        let from = i
+        while i < end && b[i] != '\\' { i += 1 }
+        out.push(v[from..i])
+        if i + 1 >= end { break }
+        let c = b[i + 1]
+        i += 2
+        match c {
+            'n' => out.push("\n"), 't' => out.push("\t"), 'r' => out.push("\r"), 'b' | 'f' => {}
+            'u' => {
+                let n = hex(b, i, 4)
+                if n <= 0xFFFFu32 { i += 4 }
+                // Two halves of one character.
+                if n >= 0xD800u32 && n < 0xDC00u32 && i + 6 <= end && b[i] == '\\' && b[i + 1] == 'u' {
+                    let low = hex(b, i + 2, 4)
+                    if low >= 0xDC00u32 && low < 0xE000u32 { n = 0x10000u32 + ((n - 0xD800u32) << 10u32) + (low - 0xDC00u32); i += 6 }
+                }
+                std.text.push_scalar(mut out, if n >= 0xD800u32 && n < 0xE000u32 || n > 0x10FFFFu32 { 0xFFFDu32 } else { n })
+            }
+            _ => { let at = i - 1; i = char_end(b, at); out.push(v[at..std.num.min(i, end)]) }
+        }
+    }
+    out
+}
+
+/// One past the UTF-8 character at `i`.
+fn char_end(b: [u8], i: u64) -> u64 { let i = i + 1; while i < b.len() && b[i] & 0xC0u8 == 0x80u8 { i += 1 }; i }
+
+/// The `digits` hex digits at `at` as a number, or `std.u32.MAX` when they are not all hex digits.
+fn hex(b: [u8], at: u64, digits: u64) -> u32 {
+    let n = 0u32
+    for i in at..at + digits {
+        let c = if i < b.len() { b[i] } else { 0u8 }
+        let d = if c >= '0' && c <= '9' { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10u8 } else if c >= 'A' && c <= 'F' { c - 'A' + 10u8 } else { return std.u32.MAX }
+        n = n * 16u32 + d.to_u32()
+    }
+    n
+}
+
+/// `t` with A to Z made small. Mail headers and addresses need no more than that.
+pub fn small(t: str) -> str {
+    let out: Vec<u8> = []
+    for c in std.bytes.of_str(t) { out.push(std.text.ascii_lower(c)) }
+    std.text.from_utf8_lossy(out)
+}

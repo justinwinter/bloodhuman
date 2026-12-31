@@ -1,0 +1,231 @@
+/// Two workers talk to Gmail so the window never waits: one keeps the inbox in step and sends
+/// changes, the other opens threads, searches and sends mail.
+namespace bloodhuman
+
+pub enum Job {
+    /// Compare the inbox with these history numbers and fetch what differs.
+    Refresh { known: Vec<(u64, u64)> }
+    Change { op: Op }
+    Open { id: u64 }
+    Find { query: str }
+    Send { mail: Outgoing }
+    SignIn
+}
+
+pub enum News {
+    Hello { email: str }
+    /// `client` when the Google client file is missing.
+    NeedSignIn { client: bool, why: str }
+    /// Everything in the inbox now. `whole` is false when Gmail has more than was listed.
+    Inbox { ids: Vec<u64>, whole: bool }
+    Fresh { threads: Vec<Thread> }
+    Synced
+    Opened { id: u64, letters: Vec<Letter> }
+    OpenFailed { id: u64, why: str }
+    Found { query: str, ids: Vec<u64> }
+    Settled { op: Op }
+    /// Gmail refused for good; the change has to be taken back.
+    Reverted { op: Op, why: str }
+    Sent
+    /// `unsure` when the answer was lost, so the mail may have gone out.
+    NotSent { mail: Outgoing, why: str, unsure: bool }
+    Trouble { why: str }
+}
+
+fn tell(news: std.sync.Channel<News>, move n: News) needs { Bell } {
+    let _ = news.send(move n)
+    Bell.ring()
+}
+
+const PAGES: u64 = 4
+
+/// The worker that owns the inbox and the changes. Changes go first, in the order they were made.
+pub fn keep_inbox(move s: Session, jobs: std.sync.Channel<Job>, news: std.sync.Channel<News>, dir: str)
+    needs { Wire, Bell, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random } {
+    let rules = read_rules(dir)
+    let greeted = false
+    let ops: Vec<Op> = []
+    let known: Option<Vec<(u64, u64)>> = .None
+    let wanted: Vec<u64> = []
+    let fetching = false
+    let pause: u64 = 0
+    while true {
+        let idle = ops.len() == 0 && known is .None && !fetching
+        if idle || pause > 0 {
+            let wait = if pause > 0 { pause } else { 3_600_000_000_000 }
+            pause = 0
+            let next = jobs.recv_timeout(wait)
+            match move next {
+                .Ok(j) => take_job(j.clone(), mut ops, mut known, mut s, mut greeted, news, dir)
+                .Err(.Timeout) => {}
+                .Err(_) => return
+            }
+        }
+        while true {
+            let next = jobs.try_recv()
+            match move next {
+                .Ok(j) => take_job(j.clone(), mut ops, mut known, mut s, mut greeted, news, dir)
+                .Err(.Closed) => return
+                .Err(_) => break
+            }
+        }
+        if ops.len() == 0 && known is .None && !fetching { continue }
+        let token = match s.token() {
+            .Ok(t) => t
+            .Err(f) => {
+                known = .None
+                fetching = false
+                if f is .SignIn { tell(news, .NeedSignIn { client: s.client.client_id.len == 0, why: "" }) } else { tell(news, .Trouble { why: f.say() }) }
+                pause = 20_000_000_000
+                // Signed out: nothing can be sent until the person acts, so wait for a job.
+                if f is .SignIn { ops.clear(); pause = 0 }
+                continue
+            }
+        }
+        if !greeted {
+            if whoami(token) is .Ok(email) { greeted = true; tell(news, .Hello { email }) }
+        }
+        if ops.len() > 0 {
+            let op = ops[0]
+            match change(token, op) {
+                .None => { let _ = try ops.remove(0); tell(news, .Settled { op }) }
+                .Some(.Refused { why }) => { let _ = try ops.remove(0); tell(news, .Reverted { op, why }) }
+                .Some(f) => { if f is .SignIn { s.access = "" }; tell(news, .Trouble { why: f.say() }); pause = 5_000_000_000 }
+            }
+            continue
+        }
+        if known is .Some(have) {
+            match list_inbox(token) {
+                .Err(f) => { if f is .SignIn { s.access = "" }; tell(news, .Trouble { why: f.say() }) }
+                .Ok(got) => {
+                    let (now, whole) = got
+                    wanted.clear()
+                    let ids: Vec<u64> = []
+                    for n in now {
+                        ids.push(n.0)
+                        if !have.contains(n) { wanted.push(n.0) }
+                    }
+                    tell(news, .Inbox { ids, whole })
+                    fetching = true
+                }
+            }
+            known = .None
+            continue
+        }
+        if wanted.len() == 0 { fetching = false; tell(news, .Synced); continue }
+        let n = std.num.min(BATCH_SIZE, wanted.len())
+        match fetch(token, wanted.view_of()[0..n], rules) {
+            .Err(f) => {
+                if f is .SignIn { s.access = "" }
+                tell(news, .Trouble { why: f.say() })
+                if f is .Busy { pause = 5_000_000_000 } else { fetching = false }
+            }
+            .Ok(got) => {
+                let (threads, again) = got
+                let rest = wanted.view_of()[n..wanted.len()].to_vec()
+                if again.len() > 0 { pause = 3_000_000_000 }
+                rest.append_copy(again)
+                wanted = move rest
+                tell(news, .Fresh { threads })
+            }
+        }
+    }
+}
+
+fn take_job(move j: Job, mut ops: Vec<Op>, mut known: Option<Vec<(u64, u64)>>, mut s: Session, mut greeted: bool, news: std.sync.Channel<News>, dir: str)
+    needs { Wire, Bell, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random } {
+    match move j {
+        .Change { op } => ops.push(op)
+        .Refresh { known: k } => {
+            if s.refresh.len == 0 { revive(mut s, dir) }
+            known = .Some(move k)
+        }
+        .SignIn => {
+            let .Some(client) = read_client(dir) else { tell(news, .NeedSignIn { client: true, why: "" }); return }
+            match sign_in(client) {
+                .Ok(new) => { s = move new; greeted = false; known = .Some([]) }
+                .Err(f) => tell(news, .NeedSignIn { client: false, why: if f is .SignIn { "Sign-in was not finished." } else { f.say() } })
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Pick the sign-in up from the Keychain.
+fn revive(mut s: Session, dir: str) needs { std.sys.Fs, std.sys.Process } {
+    if read_client(dir) is .Some(c) { s.client = c.clone(); s.refresh = read_refresh() }
+}
+
+fn list_inbox(token: str) -> Result<(Vec<(u64, u64)>, bool), Fault> needs { Wire } {
+    let all: Vec<(u64, u64)> = []
+    let page = ""
+    for _ in 0..PAGES {
+        match list_page(token, "labelIds=INBOX&maxResults=500", page) {
+            .Err(f) => return .Err(f)
+            .Ok(got) => {
+                let (ids, next) = got
+                all.append_copy(ids)
+                page = move next
+                if page.len == 0 { return .Ok((all, true)) }
+            }
+        }
+    }
+    .Ok((all, false))
+}
+
+/// The worker for what the person is waiting on: opening, searching and sending.
+pub fn answer_person(move s: Session, jobs: std.sync.Channel<Job>, news: std.sync.Channel<News>, dir: str)
+    needs { Wire, Bell, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    let rules = read_rules(dir)
+    while true {
+        let job = jobs.recv() catch { _ => return }
+        if s.refresh.len == 0 { revive(mut s, dir) }
+        let got = s.token()
+        let signed_out = false
+        let answer: News = match move job {
+            .Open { id } => match got {
+                .Err(f) => .OpenFailed { id, why: say(f, mut signed_out) }
+                .Ok(token) => match open_thread(token, id) {
+                    .Ok(letters) => .Opened { id, letters }
+                    .Err(f) => .OpenFailed { id, why: say(f, mut signed_out) }
+                }
+            }
+            .Find { query } => match got {
+                .Err(f) => .Trouble { why: say(f, mut signed_out) }
+                .Ok(token) => match find_mail(token, query, rules) {
+                    .Ok(found) => { let (ids, threads) = found; tell(news, .Fresh { threads }); .Found { query, ids } }
+                    .Err(f) => .Trouble { why: say(f, mut signed_out) }
+                }
+            }
+            .Send { mail } => match got {
+                .Err(f) => .NotSent { mail, why: say(f, mut signed_out), unsure: false }
+                .Ok(token) => match send(token, mail) {
+                    .None => .Sent
+                    // Never retried here: a lost answer may mean the mail went out.
+                    .Some(.Offline) => .NotSent { mail, why: "The connection dropped while sending. Check Sent mail before you try again.", unsure: true }
+                    .Some(f) => .NotSent { mail, why: say(f, mut signed_out), unsure: false }
+                }
+            }
+            _ => continue
+        }
+        // Read the Keychain again next time.
+        if signed_out { s = Session {} }
+        tell(news, move answer)
+    }
+}
+
+/// What went wrong, in words. Sets `out` when Google ended the sign-in.
+fn say(f: Fault, mut out: bool) -> str { if f is .SignIn { out = true }; f.say() }
+
+fn find_mail(token: str, query: str, rules: Vec<Rule>) -> Result<(Vec<u64>, Vec<Thread>), Fault> needs { Wire } {
+    let q = "maxResults=50&q="
+    push_escaped(mut q, query)
+    match list_page(token, q, "") {
+        .Err(f) => .Err(f)
+        .Ok(got) => {
+            let ids: Vec<u64> = [p.0 for p in got.0]
+            if ids.len() == 0 { return .Ok((ids, [])) }
+            match fetch(token, ids, rules) { .Err(f) => .Err(f), .Ok(t) => { let (threads, _) = t; .Ok((ids, threads)) } }
+        }
+    }
+}

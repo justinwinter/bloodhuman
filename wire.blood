@@ -1,0 +1,64 @@
+/// The network. Requests go through the Mac's own `/usr/bin/curl`: audited TLS, kept current by the
+/// system, and nothing added to the app. The request travels on stdin, so no token is ever visible in
+/// the process list.
+namespace bloodhuman
+
+pub struct Req {
+    method: str = "GET"
+    url: str
+    bearer: str = ""
+    kind: str = ""
+    body: str = ""
+}
+
+/// `status` is 0 when there was no answer at all.
+pub struct Resp { status: u64 = 0, body: str = "" }
+
+pub shareable service Wire {
+    fn call(req: Req) -> Resp
+}
+
+/// Quote a value for a curl config file.
+fn push_quoted(mut out: str, name: str, value: str) {
+    out.push(name)
+    out.push(" = \"")
+    for ch in value.chars() {
+        match ch {
+            '"' => out.push("\\\""), '\\' => out.push("\\\\"), '\n' => out.push("\\n"), '\r' => out.push("\\r"), '\t' => out.push("\\t")
+            _ => out.push_char(ch)
+        }
+    }
+    out.push("\"\n")
+}
+
+pub fn Req.config(r: Req) -> str {
+    let out = "silent\ncompressed\nmax-time = 60\nconnect-timeout = 10\nwrite-out = \"%{stderr}%{http_code}\"\n"
+    push_quoted(mut out, "request", r.method)
+    push_quoted(mut out, "url", r.url)
+    if r.bearer.len > 0 { push_quoted(mut out, "header", "Authorization: Bearer ${r.bearer}") }
+    if r.kind.len > 0 { push_quoted(mut out, "header", "Content-Type: ${r.kind}") }
+    if r.body.len > 0 { push_quoted(mut out, "data-binary", r.body) } else if r.method == "POST" { push_quoted(mut out, "data-binary", "") }
+    out
+}
+
+/// Run a program with `input` on stdin. `.None` when it could not start or did not finish well.
+pub fn run_tool(program: str, args: Vec<str>, input: str) -> Option<std.sys.Output> needs { std.sys.Process } {
+    let cmd = std.sys.command(program)
+    for a in args { std.sys.arg(mut cmd, a) }
+    try {
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+        let wrote = try { child.write_all(std.bytes.of_str(input))? }
+        child.close_stdin()
+        let out = child.close()?
+        if wrote is .Ok(_) { .Some(move out) } else { .None }
+    } catch { std.sys.IoError { .. } => .None }
+}
+
+pub layer Wire.Curl: Wire needs { std.sys.Process } {
+    fn call(req: Req) -> Resp {
+        // A body that begins with `@` would name a file.
+        if req.body.starts_with("@") { return Resp {} }
+        let .Some(out) = run_tool("/usr/bin/curl", ["-q", "--proto", "=https", "-K", "-"], req.config()) else { return Resp {} }
+        Resp { status: std.num.parse_u64(out.stderr.trim()) ?? 0, body: out.stdout.clone() }
+    }
+}

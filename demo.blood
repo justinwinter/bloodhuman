@@ -1,0 +1,81 @@
+/// A made-up mailbox, for `bloodhuman --demo` and for measuring. Nothing in it is real and nothing is sent.
+namespace bloodhuman
+
+const PEOPLE: [(str, str); 12] = [
+    ("Grace Okafor", "grace@northwind.example"), ("Jonas Berg", "jonas@fjord.example"), ("Ravi Kapoor", "ravi@lumen.example"), ("Mia Chen", "mia@harbor.example")
+    ("Tomás Silva", "tomas@atlas.example"), ("Ella Novak", "ella@copper.example"), ("Sam Lee", "sam@quarry.example"), ("Priya Natarajan", "priya@delta.example")
+    ("Lena Fischer", "lena@birch.example"), ("Omar Haddad", "omar@signal.example"), ("Nina Rossi", "nina@orchard.example"), ("Theo Martin", "theo@canvas.example")
+]
+const SUBJECTS: [str; 12] = [
+    "Q1 budget, final numbers", "Offsite in March", "Contract redlines", "Launch checklist", "Can you look at this before 3?", "Hiring loop for Thursday"
+    "Notes from today", "Intro: Ada and Lin", "Design review moved", "Customer call follow-up", "New office keys", "Lunch next week?"
+]
+const LINES: [str; 8] = [
+    "The numbers moved a little since Friday. The short version is that we are fine.", "I left two questions in the margin. Neither is urgent."
+    "Could we do Thursday at 10 instead? The room is free until noon.", "Everyone signed off except legal, and they promised an answer tomorrow."
+    "The new draft is shorter and says the same thing.", "I think we should ship it as it is and fix the rest in January."
+    "Thanks for turning this around so fast.", "Happy to walk you through it if that is easier."
+]
+const LISTS: [(str, str, str); 5] = [
+    ("The Morning Ledger", "brief@ledger.example", "Five charts for the week"), ("Kernel Notes", "hello@kernel.example", "Issue 212: small programs")
+    ("Slow Kitchen", "post@slow.example", "One pot, four dinners"), ("Field Report", "team@field.example", "What we got wrong"), ("Type Weekly", "news@type.example", "The return of the serif")
+]
+const ROBOT_MAIL: [(str, str, str); 5] = [
+    ("Parcel", "no-reply@parcel.example", "Your package arrives today"), ("Bank of Example", "alerts@bank.example", "Your statement is ready")
+    ("CI", "notifications@ci.example", "Build passed on main"), ("Calendar", "calendar@cal.example", "Reminder: dentist, 4 PM"), ("Cloud", "billing@cloud.example", "Invoice for December")
+]
+
+pub fn State.fill_demo(mut s: State, count: u64) {
+    s.me = "you@example.com"
+    let rows: Vec<Thread> = []
+    for i in 0..count {
+        let kind = i % 7
+        let age = (i * 1373 + (i * i * 37) % 900).to_u32()
+        let (name, email, subject, split) = if kind == 3 { let l = LISTS[(i / 7) % 5]; (l.0, l.1, l.2, Split.Newsletters) }
+            else if kind == 5 { let r = ROBOT_MAIL[(i / 7) % 5]; (r.0, r.1, r.2, Split.Other) }
+            else { let p = PEOPLE[(i * 5) % 12]; (p.0, p.1, SUBJECTS[(i * 7 + i / 12) % 12], Split.Important) }
+        rows.push(Thread {
+            id: i + 1, hist: 1, ts: s.now - 420u32 - age, flags: if i % 3 == 0 && i < 40 { INBOX | UNREAD } else if i == 4 { INBOX | STARRED } else { INBOX }
+            count: if kind == 1 { 3u8 } else { 1u8 }, split, name: name.clone(), email: email.clone(), subject: subject.clone()
+            snippet: "${LINES[(i * 3) % 8]} ${LINES[(i * 5 + 1) % 8]}"
+        })
+    }
+    // Oldest first would insert each row at the front; newest first is an append.
+    for t in rows { s.store.put(t) }
+    s.relist(0)
+}
+
+/// Stand in for Gmail: open threads with made-up text, and agree to every change.
+pub fn State.answer_demo(mut s: State) {
+    let jobs = std.mem.take(mut s.person_jobs)
+    for job in move jobs {
+        match move job {
+            .Open { id } => {
+                let letters: Vec<Letter> = []
+                let .Some(at) = s.store.find(id) else { continue }
+                let r = s.store.rows[at]
+                let n = r.count.to_u64()
+                for k in 0..n {
+                    let mine = k % 2 == 1
+                    let first: str = s.store.name(r).to_owned()
+                    let text = "Hi${if mine { "" } else { " there" }},\n\n${LINES[(id * 3 + k + 5) % 8]} ${LINES[(id * 5 + k + 4) % 8]}\n\n${LINES[(id * 3 + k + 7) % 8]}\n\n${if mine { "Thanks" } else { first }}"
+                    let quote = text.len
+                    if k > 0 { text.push("\n\nOn Tuesday, ${first} wrote:\n> ${LINES[id % 8]}") }
+                    letters.push(Letter { from: first.clone(), email: s.store.email(r).to_owned(), to: s.me.clone(), ts: r.ts - ((n - 1 - k) * 5400).to_u32(), text, quote, message_id: "<${id}.${k}@example>", mine })
+                }
+                s.hear(.Opened { id, letters })
+            }
+            .Send { .. } => s.hear(.Sent)
+            .Find { query } => {
+                let ids: Vec<u64> = []
+                for i in s.view { ids.push(s.store.rows[i.to_u64()].id) }
+                s.hear(.Found { query, ids })
+            }
+            _ => {}
+        }
+    }
+    let changes = std.mem.take(mut s.inbox_jobs)
+    for job in move changes {
+        match move job { .Change { op } => s.hear(.Settled { op }), .Refresh { .. } => s.hear(.Synced), _ => {} }
+    }
+}
