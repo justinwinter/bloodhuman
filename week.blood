@@ -1,0 +1,426 @@
+/// The calendar: a week of events, one event up close, and making a new one.
+namespace bloodhuman
+
+pub const HOUR: f32 = 52.7
+/// Left edge of the first day.
+const DAYS_AT: f32 = 125.0
+
+@derive(Eq) pub struct Event {
+    id: str = ""
+    calendar: str = ""
+    title: str = ""
+    from: Moment
+    to: Moment
+    whole: bool = false
+    place: str = ""
+    link: str = ""
+    notes: str = ""
+    guests: str = ""
+    color: u8 = 0u8
+}
+
+/// The calendar's own part of the app.
+pub struct Week {
+    /// Any day of the week on screen.
+    day: i64 = 0
+    /// How far the day is scrolled.
+    off: f32 = 0.0
+    events: Vec<Event> = []
+    calendars: Vec<str> = []
+    /// The time zone of the main calendar, by name.
+    zone: str = ""
+    /// The first day `events` were asked for.
+    from: i64 = 0
+    /// The event that is open, or `.None` for a new one.
+    seen: Option<u64> = .None
+    /// Delete was pressed once.
+    sure: bool = false
+    /// The time that was clicked, and how it read.
+    slot: Option<(Moment, Moment)> = .None
+    slot_words: str = ""
+    title: str = ""
+    guests: str = ""
+    when: str = ""
+    place: str = ""
+    notes: str = ""
+}
+
+pub fn State.today(s: State) -> i64 { moment_at(s.now, s.zone).day }
+/// The Sunday the week on screen starts with.
+fn State.sunday(s: State) -> i64 { s.cal.day - week_day(s.cal.day) }
+
+fn State.open_week(mut s: State) {
+    s.panel = .None
+    if s.screen == .Week { return }
+    s.screen = .Week
+    s.cal.day = s.today()
+    s.cal.off = clamp((moment_at(s.now, s.zone).min.to_f32() / 60.0 - 3.0) * HOUR, 24.0 * HOUR - (s.h - s.grid_top()))
+    s.load_week()
+}
+
+/// Ask Google for the week on screen. What is known already stays until the answer comes.
+fn State.load_week(mut s: State) {
+    if s.screen == .Week && s.linked { s.person_jobs.push(.Week { from: s.sunday() }) }
+}
+
+fn Week.take(mut c: Week, from: i64, move events: Vec<Event>, move calendars: Vec<str>, move zone: str) {
+    c.events.retain { e => e.from.day >= from + 7 || e.to.day < from }
+    for e in events { c.events.push(e.clone()) }
+    c.calendars = move calendars
+    c.zone = move zone
+    c.from = from
+}
+
+fn Week.typed(mut c: Week, f: Field, move x: str) {
+    match f { .Title => c.title = move x, .Guests => c.guests = move x, .When => c.when = move x, .Where => c.place = move x, .Notes => c.notes = move x, _ => {} }
+}
+/// What the event field `f` holds.
+fn Week.word(c: Week, f: Field) -> str {
+    match f { .Title => c.title.clone(), .Guests => c.guests.clone(), .When => c.when.clone(), .Where => c.place.clone(), _ => c.notes.clone() }
+}
+
+/// The next half hour, as minutes since 1970 on the local clock.
+fn State.next_slot(s: State) -> u64 {
+    let m = moment_at(s.now, s.zone)
+    let day = if s.screen == .Week { s.cal.day } else { m.day }
+    (day * 1440 + (m.min / 30 + 1) * 30).to_u64()
+}
+
+fn State.new_event(mut s: State, at: u64) {
+    if s.screen != .Week { s.open_week() }
+    let from = Moment { day: at.to_i64() / 1440, min: at.to_i64() % 1440 }
+    s.cal.day = from.day
+    s.cal.seen = .None
+    s.cal.title = ""
+    s.cal.guests = ""
+    s.cal.place = ""
+    s.cal.notes = ""
+    s.cal.when = event_words(from, from.plus(30))
+    s.cal.slot = .Some((from, from.plus(30)))
+    s.cal.slot_words = s.cal.when.clone()
+    s.panel = .Event
+    s.focus = .Some(.Title)
+}
+
+/// `Thu, Dec 31 3:30 PM - 4:00 PM`
+fn event_words(from: Moment, to: Moment) -> str { "${day_words(from.day)} ${clock_of(from.min, false)} - ${clock_of(to.min, false)}" }
+
+fn State.save_event(mut s: State) {
+    if s.cal.seen is .Some(_) || s.panel != .Event { s.panel = .None; return }
+    let .Some(got) = (if s.cal.when == s.cal.slot_words { s.cal.slot } else { read_when(s.cal.when, moment_at(s.now, s.zone)) }) else { s.say("When is it? Try: fri 2pm - 3pm"); return }
+    if s.cal.guests.trim().len > 0 && !good_recipients(s.cal.guests) { s.say("Check the guests' addresses"); return }
+    if !s.linked { s.say("Sign in first"); return }
+    // Without the calendar's zone the event would land at another hour.
+    if s.cal.zone.len == 0 { s.say("The calendar is still loading. Try again in a moment."); s.load_week(); return }
+    let title = if s.cal.title.trim().len > 0 { s.cal.title.trim().clone() } else { "(No title)" }
+    let e = Event { title, from: got.0, to: got.1, place: s.cal.place.clone(), notes: s.cal.notes.clone(), guests: s.cal.guests.clone(), calendar: "primary" }
+    // On screen at once; Google's own copy takes its place.
+    s.cal.events.push(e.clone())
+    s.cal.day = e.from.day
+    s.person_jobs.push(.Add { event: e, zone: s.cal.zone.clone() })
+    s.panel = .None
+    s.say("Event created")
+}
+
+fn State.drop_event(mut s: State) {
+    let .Some(i) = s.cal.seen else { s.panel = .None; return }
+    if s.panel != .Event || i >= s.cal.events.len() { return }
+    if !s.cal.sure { s.cal.sure = true; return }
+    let gone = s.cal.events[i].clone()
+    let _ = try s.cal.events.remove(i)
+    s.panel = .None
+    if gone.id.len > 0 { s.person_jobs.push(.Remove { calendar: gone.calendar.clone(), id: gone.id.clone() }); s.undo.push(.Event); s.say("Event deleted") }
+}
+
+fn week_key(s: State, ch: u32, shift: bool) -> Press {
+    match ch {
+        't' => .Do(.Do(.Today)), 'j' | RIGHT | ']' => .Do(.Do(.NextWeek)), 'k' | LEFT | '[' => .Do(.Do(.PrevWeek)), 'b' | ENTER => .Do(.Do(.NewEvent))
+        '1' => .Do(.Do(.Mail)), '/' => .Do(.Do(.Search)), 'c' => .Do(.Do(.Compose)), '?' => .Do(.Do(.Palette)), 'z' => .Do(.Do(.Undo))
+        DOWN => .Do(.Wheel(HOUR)), UP => .Do(.Wheel(0.0 - HOUR)), ' ' => .Do(.Wheel(HOUR * if shift { -6.0 } else { 6.0 }))
+        _ => .Nothing
+    }
+}
+
+/// `Dec 27 – Jan 2`, for the top of the window.
+fn State.span(s: State) -> str {
+    let a = std.time.civil_from_days(s.sunday())
+    let b = std.time.civil_from_days(s.sunday() + 6)
+    "${std.time.month_short(a.month)} ${a.day.to_u64()} – ${if a.month != b.month { "${std.time.month_short(b.month)} " } else { "" }}${b.day.to_u64()}"
+}
+
+/// How many lines of events that last whole days there are, up to three.
+fn State.whole_lines(s: State) -> u64 {
+    let n: u64 = 0
+    for l in s.lanes() { if l.0 != std.u64.MAX { n = std.num.max(n, l.0 + 1) } }
+    std.num.min(n, 3)
+}
+fn State.grid_top(s: State) -> f32 { 200.0 + s.whole_lines().to_f32() * 27.0 }
+
+fn State.shows_event(s: State, e: Event) -> bool { e.from.day < s.sunday() + 7 && e.to.day >= s.sunday() }
+
+/// For each event the lane it is in and how many lanes share its time. Whole days are counted apart.
+fn State.lanes(s: State) -> Vec<(u64, u64)> {
+    let all = s.cal.events
+    let out: Vec<(u64, u64)> = []
+    for i in 0..all.len() {
+        if !s.shows_event(all[i]) { out.push((std.u64.MAX, 1)); continue }
+        if !all[i].whole { out.push((std.u64.MAX, 1)); continue }
+        let lane: u64 = 0
+        while true {
+            let taken = false
+            for k in 0..i { if all[k].whole && out[k].0 == lane && all[k].from.day <= all[i].to.day && all[i].from.day <= all[k].to.day { taken = true } }
+            if !taken { break }
+            lane += 1
+        }
+        out.push((lane, 1))
+    }
+    out
+}
+/// The same for the events with a time.
+fn State.columns(s: State) -> Vec<(u64, u64)> {
+    let all = s.cal.events
+    let out: Vec<(u64, u64)> = []
+    for i in 0..all.len() {
+        let lane: u64 = 0
+        while true {
+            let taken = false
+            for k in 0..i { if out[k].0 == lane && all[i].meets(all[k]) { taken = true } }
+            if !taken { break }
+            lane += 1
+        }
+        out.push((lane, 1))
+    }
+    for i in 0..all.len() {
+        let most = out[i].0
+        for k in 0..all.len() { if k != i && all[i].meets(all[k]) { most = std.num.max(most, out[k].0) } }
+        out[i].1 = most + 1
+    }
+    out
+}
+/// Whether two events are drawn over each other.
+fn Event.meets(p: Event, q: Event) -> bool {
+    !p.whole && !q.whole && p.from.day == q.from.day && p.from.min < std.num.max(q.end_min(), q.from.min + 20) && q.from.min < std.num.max(p.end_min(), p.from.min + 20)
+}
+fn Event.end_min(e: Event) -> i64 { if e.to.day > e.from.day { 1440 } else { e.to.min } }
+
+const TINTS: [(u32, u32); 6] = [(0xC0D5F4u32, 0x123A78u32), (0xBEDDF4u32, 0x14507Cu32), (0xF29DB9u32, 0x7A1838u32), (0xCBE8D3u32, 0x1D5B34u32), (0xE2D9FAu32, 0x4B3391u32), (0xFBE3B5u32, 0x6B4A10u32)]
+/// `c` faded towards white.
+fn pale(c: u32, keep: u32) -> u32 {
+    let out = 0u32
+    for shift in [16u32, 8u32, 0u32] { let v = c >> shift & 255u32; out = out | (v * keep + 255u32 * (100u32 - keep)) / 100u32 << shift }
+    out
+}
+
+fn week(s: State) -> Vec<Scene> {
+    let out: Vec<Scene> = []
+    let edge = s.edge()
+    let top = s.grid_top()
+    let wide = (edge - DAYS_AT) / 7.0
+    let first = s.sunday()
+    let now = moment_at(s.now, s.zone)
+    let c = tile(1, area(0.0, 0.0, s.w, s.h), PAPER)
+    for h in 0..24u64 { let y = top + 14.0 + h.to_f32() * HOUR - s.cal.off; if y >= top && y < s.h { c.spot(area(DAYS_AT - 5.0, y, edge - DAYS_AT + 5.0, 1.0), 0.0, 0xEAEAEAu32) } }
+    for d in 0..7u64 { c.spot(area(DAYS_AT + d.to_f32() * wide, top - 8.0, 1.0, s.h), 0.0, 0xE4E4E4u32) }
+    c.spot(area(RAIL - 1.0, STRIP, 1.0, s.h), 0.0, RIM)
+    out.push(move c)
+    let hours = tile(610, area(RAIL + 4.0, top - s.cal.off, 72.0, 24.0 * HOUR + 28.0), PAPER)
+    for h in 0..24u64 { hours.end(68.0, 14.0 + h.to_f32() * HOUR, "${if h % 12 == 0 { 12 } else { h % 12 }} ${if h < 12 { "am" } else { "pm" }}", plain(0x777777u32, 13u8)) }
+    out.push(move hours)
+    let columns = s.columns()
+    let lanes = s.lanes()
+    for i in 0..s.cal.events.len() {
+        let e = s.cal.events[i]
+        if e.whole || !s.shows_event(e) { continue }
+        let (lane, share) = columns[i]
+        let each = (wide - 8.0) / share.to_f32()
+        let y = top + 14.0 + e.from.min.to_f32() / 60.0 * HOUR - s.cal.off
+        let h = std.num.max((e.end_min() - e.from.min).to_f32() / 60.0 * HOUR - 2.0, 12.0)
+        if y > s.h || y + h < top { continue }
+        let gone = e.to.day < now.day || e.to.day == now.day && e.to.min < now.min
+        let (bg, ink) = TINTS[e.color.to_u64() % 6]
+        let paper = if gone { pale(bg, 26u32) } else { bg }
+        let pen = if gone { pale(ink, 72u32) } else { ink }
+        // Only the words need pixels; the rest of a long event is plain colour.
+        let b = tile(2000 + i * 2, area(DAYS_AT + (first_day(e, first)).to_f32() * wide + 3.5 + lane.to_f32() * each, y, each - 1.0, h), paper)
+        b.round = 4.0
+        b.hit(area(0.0, 0.0, each, h), .Event(i))
+        let t = tile(2001 + i * 2, b.at, paper)
+        out.push(move b)
+        t.at.x += 4.0
+        t.at.w -= 6.0
+        let size = if h < 22.0 { 11u8 } else { 14u8 }
+        let l = semi(pen, size)
+        if h < 40.0 {
+            t.at.h = std.num.min(h, 20.0)
+            t.at.y += (h - t.at.h) / 2.0
+            t.runs(1.0, t.at.h / 2.0, t.at.w, [run(e.title, l), run("  ${clock_of(e.from.min, true)} – ${clock_of(e.to.min, true)}", plain(pen, 11u8))])
+        } else {
+            let most = std.num.max(((h - 24.0) / 19.0).to_u64(), 1)
+            let words = wrap(e.title, l, t.at.w - 4.0, std.num.min(most, 3))
+            t.at.y += 3.0
+            t.at.h = std.num.min(h - 6.0, words.len().to_f32() * 19.0 + 20.0)
+            for k in 0..words.len() { t.text(1.0, 10.0 + k.to_f32() * 19.0, t.at.w - 2.0, words[k], l) }
+            t.text(1.0, 10.0 + words.len().to_f32() * 19.0, t.at.w, "${clock_of(e.from.min, true)} – ${clock_of(e.to.min, true)}", plain(pen, 12u8))
+        }
+        out.push(move t)
+    }
+    if now.day >= first && now.day < first + 7 {
+        let x = DAYS_AT + (now.day - first).to_f32() * wide
+        let y = top + 14.0 + now.min.to_f32() / 60.0 * HOUR - s.cal.off
+        if y > top { out.push(tile(620, area(x, y - 1.0, wide, 2.0), 0xE56562u32)); let dot = tile(621, area(x - 5.0, y - 5.0, 10.0, 10.0), 0xE56562u32); dot.round = 5.0; out.push(move dot) }
+    }
+    // The top covers what scrolled under it.
+    let h = tile(4, area(RAIL, STRIP, edge - RAIL, top - STRIP - 6.0), PAPER)
+    let y = MID - STRIP
+    h.box(area(70.0, y - 14.0, 67.0, 28.0), 5.0, 0xD4D4D4u32)
+    h.box(area(71.0, y - 13.0, 65.0, 26.0), 4.0, PAPER)
+    h.text(103.5 - measure("TODAY", semi(INK, 12u8)) / 2.0, y, 70.0, "TODAY", semi(INK, 12u8))
+    h.hit(area(68.0, y - 16.0, 71.0, 32.0), .Do(.Today))
+    h.button(s, .Left, 183.0, y, .Do(.PrevWeek))
+    h.button(s, .Right, 219.0, y, .Do(.NextWeek))
+    let (a, z) = (std.time.civil_from_days(first), std.time.civil_from_days(first + 6))
+    h.text(266.0, y, 500.0, if a.month == z.month { "${std.time.month_long(a.month)} ${a.year}" } else { "${std.time.month_short(a.month)} ${a.year} – ${std.time.month_short(z.month)} ${z.year}" }, plain(INK, 24u8))
+    for d in 0..7u64 {
+        let day = first + d.to_i64()
+        let words = "${day_name(day)} ${std.time.civil_from_days(day).day.to_u64()}"
+        let l = plain(if day == now.day { INK } else { SOFT }, 15u8)
+        let wide_word = measure(words, l)
+        let x = DAYS_AT - RAIL + d.to_f32() * wide + (wide - wide_word) / 2.0
+        if day == now.day { h.box(area(x - 9.0, 102.0, wide_word + 18.0, 27.0), 4.0, 0xE6E6E6u32) }
+        h.text(x, 115.5, wide, words, l)
+    }
+    h.end(72.0, top - STRIP - 20.0, "all day", plain(0x777777u32, 12u8))
+    h.box(area(DAYS_AT - RAIL, top - STRIP - 7.0, edge, 1.0), 0.0, 0xE4E4E4u32)
+    out.push(move h)
+    for i in 0..s.cal.events.len() {
+        let e = s.cal.events[i]
+        if !e.whole || lanes[i].0 >= 3 { continue }
+        let from = std.num.max(e.from.day, first) - first
+        let to = std.num.min(e.to.day, first + 6) - first
+        let (bg, ink) = TINTS[e.color.to_u64() % 6]
+        let gone = e.to.day < now.day
+        let b = tile(2000 + i * 2, area(DAYS_AT + from.to_f32() * wide + 3.0, 196.0 + lanes[i].0.to_f32() * 27.0 - 8.0, (to - from + 1).to_f32() * wide - 6.0, 25.0), if gone { pale(bg, 26u32) } else { bg })
+        b.round = 4.0
+        b.hit(area(0.0, 0.0, b.at.w, 25.0), .Event(i))
+        let t = tile(2001 + i * 2, area(b.at.x + 5.0, b.at.y + 2.0, std.num.min(b.at.w - 8.0, 400.0), 21.0), b.bg)
+        t.text(0.0, 10.5, t.at.w, e.title, semi(if gone { pale(ink, 72u32) } else { ink }, 14u8))
+        out.push(move b)
+        out.push(move t)
+    }
+    strip(mut out, s)
+    month(mut out, s)
+    out
+}
+/// The half hour under `x`, `y` on the grid, as minutes since 1970.
+fn State.slot(s: State, x: f32, y: f32) -> Option<Tap> {
+    let top = s.grid_top()
+    if s.screen != .Week || y < top || x < DAYS_AT || x >= s.edge() { return .None }
+    let day = s.sunday() + ((x - DAYS_AT) / ((s.edge() - DAYS_AT) / 7.0)).to_i64()
+    let half = ((y - top - 14.0 + s.cal.off) / HOUR * 2.0).to_i64()
+    .Some(.Slot((day * 1440 + std.num.min(std.num.max(half, 0), 47) * 30).to_u32()))
+}
+
+fn first_day(e: Event, sunday: i64) -> i64 { std.num.max(e.from.day - sunday, 0) }
+
+/// The month on the right, and whose calendars these are.
+fn month(mut out: Vec<Scene>, s: State) {
+    let w = s.side()
+    if w == 0.0 { return }
+    let x = s.w - w
+    let base = tile(200, area(x, STRIP, w, s.h - STRIP), CREAM)
+    base.spot(area(0.0, 0.0, 1.0, s.h), 0.0, RIM)
+    out.push(move base)
+    let d = std.time.civil_from_days(s.cal.day)
+    let first = s.cal.day - d.day.to_i64() + 1
+    let head = tile(201, area(x + 14.0, MID - 16.0, w - 16.0, 32.0), CREAM)
+    head.text(7.0, 16.0, 220.0, "${std.time.month_long(d.month)} ${d.year}", plain(INK, 18u8))
+    head.button(s, .Right, w - 40.0, 16.0, .Day(first + 32))
+    head.button(s, .Left, w - 74.0, 16.0, .Day(first - 1))
+    out.push(move head)
+    let start = first - week_day(first)
+    let each = (w - 42.0) / 7.0
+    let grid = tile(202, area(x + 14.0, 142.0, w - 22.0, 242.0), CREAM)
+    for k in 0..7u64 { let t: str = ["S", "M", "T", "W", "T", "F", "S"][k].clone(); grid.text(15.0 + k.to_f32() * each - measure(t, semi(INK, 13u8)) / 2.0, 14.0, 30.0, t, semi(INK, 13u8)) }
+    for k in 0..42i64 {
+        let day = start + k
+        let n = std.time.civil_from_days(day)
+        let t = "${n.day.to_u64()}"
+        let cx = 15.0 + (k % 7).to_f32() * each
+        let cy = 48.0 + (k / 7).to_f32() * 33.7
+        if day == s.today() { grid.box(area(cx - 14.5, cy - 14.5, 29.0, 29.0), 14.5, 0xE6E5E0u32) }
+        grid.text(cx - measure(t, plain(INK, 13u8)) / 2.0, cy, 30.0, t, plain(if n.month == d.month { INK } else { 0xA3A29Eu32 }, 13u8))
+        grid.hit(area(cx - each / 2.0, cy - 16.0, each, 33.0), .Day(day))
+    }
+    out.push(move grid)
+    let id: u64 = 210
+    let bit = area(x + 14.0, 0.0, w - 20.0, 22.0)
+    side_line(mut out, mut id, bit, 424.0, [run("Calendars", semi(INK, 14u8))], .None)
+    let y: f32 = 458.0
+    for i in 0..s.cal.calendars.len() {
+        if y > s.h - 70.0 { break }
+        let c = tile(id, area(bit.x, y - 11.0, bit.w, 22.0), CREAM)
+        id += 1
+        c.box(area(8.0, 6.0, 10.0, 10.0), 3.0, TINTS[i % 6].0)
+        c.text(28.0, 11.0, bit.w - 40.0, s.cal.calendars[i], plain(INK, 14u8))
+        out.push(move c)
+        y += 32.0
+    }
+}
+
+const EVENT_FIELDS: [(Field, f32, Icon, str); 5] = [
+    (Field.Title, 32.0, Icon.Calendar, "Event title"), (Field.Guests, 77.0, Icon.People, "Enter name or email"), (Field.When, 115.0, Icon.Clock, "When"), (Field.Where, 153.0, Icon.Pin, "Enter a location or room"), (Field.Notes, 191.0, Icon.Notes, "Enter agenda or notes")
+]
+
+fn State.event_at(s: State) -> Area {
+    let h = if s.cal.seen is .Some(_) { 330.0 } else { 306.0 }
+    area(std.num.max((s.edge() - RAIL - 557.0) / 2.0 + RAIL, 20.0), std.num.max((s.h - h) / 2.0 - 40.0, 50.0), 557.0, h)
+}
+fn State.event_place(s: State, f: Field) -> Option<Area> {
+    if s.panel != .Event || s.cal.seen is .Some(_) { return .None }
+    let at = s.event_at()
+    for k in EVENT_FIELDS { if k.0 == f { return .Some(area(at.x + 56.0, at.y + k.1 - if f == .Title { 13.0 } else { 10.0 }, 470.0, if f == .Title { 26.0 } else { 20.0 })) } }
+    .None
+}
+
+fn event_card(mut out: Vec<Scene>, s: State) {
+    let at = s.event_at()
+    let back = tile(550, at, CARD)
+    back.round = 12.0
+    back.shadow = true
+    out.push(move back)
+    let c = tile(551, at, CARD)
+    c.round = 12.0
+    let foot = at.h - 38.0
+    let gray = 0x808080u32
+    let save = true
+    if s.cal.seen is .Some(i) {
+        if i >= s.cal.events.len() { return }
+        let e = s.cal.events[i]
+        c.text(57.5, 32.0, 470.0, e.title, plain(INK, 19u8))
+        let last = if e.whole { day_words(e.to.day) } else { clock_of(e.to.min, false) }
+        let when = if e.whole { if e.from.day == e.to.day { day_words(e.from.day) } else { "${day_words(e.from.day)} – ${last}" } } else { "${day_words(e.from.day)} ${clock_of(e.from.min, true)} – ${last}" }
+        let y: f32 = 77.0
+        let lines: [(Icon, str); 5] = [(Icon.Clock, when), (Icon.Video, e.link.clone()), (Icon.Pin, e.place.clone()), (Icon.People, e.guests.clone()), (Icon.Notes, one_line(clip(e.notes, 200)))]
+        for k in 0..5 { if lines[k].1.len > 0 { c.icon(lines[k].0, 33.5, y, gray); c.text(57.5, y, 470.0, lines[k].1, plain(if k == 1 { LINKED } else { INK }, 14u8)); y += 38.0 } }
+        save = e.link.starts_with("https://")
+    } else {
+        for k in EVENT_FIELDS { if k.0 != .Title { c.icon(k.2, 33.5, k.1, gray) } }
+    }
+    c.box(area(0.0, foot - 38.0, at.w, 1.0), 0.0, 0xDDDCDAu32)
+    let old = s.cal.seen is .Some(_)
+    if save {
+        c.box(area(43.0, foot - 19.0, 67.0, 38.0), 9.0, if s.hover == .Some(.Do(.SaveEvent)) { 0x5C3F9Cu32 } else { GRAPE })
+        let word = if old { "Join" } else { "Save" }
+        c.text(76.5 - measure(word, semi(WHITE, 16u8)) / 2.0, foot, 60.0, word, semi(WHITE, 16u8))
+        c.hit(area(43.0, foot - 19.0, 67.0, 38.0), .Do(if old { .JoinEvent } else { .SaveEvent }))
+    }
+    let x = if save { 138.0 } else { 57.5 }
+    if old {
+        c.text(x, foot, 80.0, if s.cal.sure { "Sure?" } else { "Delete" }, semi(if s.cal.sure { 0xC0392Bu32 } else { SOFT }, 16u8))
+        c.hit(area(x - 8.0, foot - 19.0, 68.0, 38.0), .Do(.DropEvent))
+        x += 84.0
+    }
+    c.text(x, foot, 80.0, if old { "Close" } else { "Cancel" }, semi(SOFT, 16u8))
+    c.hit(area(x - 8.0, foot - 19.0, 70.0, 38.0), .Do(.Back))
+    out.push(move c)
+}

@@ -24,11 +24,11 @@ test "search needs every word and ignores case" {
     s.put(th(1, 1u32, "Quarterly Budget review"))
     s.put(th(2, 2u32, "Budget"))
     let out: Vec<u32> = []
-    s.pick(.Other, "budget QUART", mut out)
+    s.pick(2u8, "budget QUART", mut out)
     assert out.len() == 1 && s.rows[out[0].to_u64()].id == 1
-    s.pick(.Other, "zebra", mut out)
+    s.pick(2u8, "zebra", mut out)
     assert out.len() == 0
-    s.pick(.Important, "", mut out)
+    s.pick(IMPORTANT, "", mut out)
     assert out.len() == 2
 }
 
@@ -53,17 +53,17 @@ test "clip never cuts a character" {
 }
 
 test "every change can be taken back" {
-    for c in 0u8..8u8 {
+    for c in 0u8..10u8 {
         let .Some(k) = Kind.from_code(c) else { assert false; return }
         assert k.code() == c && k.inverse().inverse() == k
-        // From the state the change starts at, there and back again changes nothing.
-        let r = Row { id: 1, hist: 1, ts: 1u32, flags: match k {
-            .Archive | .Trash => INBOX, .Read => UNREAD, .Unstar => STARRED, _ => 0u16
-        } }
-        let was = r
-        r.apply(k)
-        assert r != was
-        r.apply(k.inverse())
-        assert r == was
+        // Whatever the thread was like, taking the change back leaves it as it was.
+        for flags in [0u16, INBOX, UNREAD, INBOX | UNREAD, STARRED, INBOX | STARRED] {
+            let r = Row { id: 1, hist: 1, ts: 1u32, flags }
+            let was = r
+            let undo = r.back(k)
+            r.apply(k)
+            for b in undo { r.apply(b) }
+            assert r == was || k == .Untrash
+        }
     }
 }

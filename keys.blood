@@ -1,0 +1,117 @@
+/// What the keyboard and the mouse mean.
+namespace bloodhuman
+
+// The numbers are the ones macOS gives keys that have no letter.
+pub const ESC: u32 = 27u32
+pub const ENTER: u32 = 13u32
+pub const TAB: u32 = 9u32
+pub const UP: u32 = 0xF700u32
+pub const DOWN: u32 = 0xF701u32
+const LEFT: u32 = 0xF702u32
+const RIGHT: u32 = 0xF703u32
+const PAGE_UP: u32 = 0xF72Cu32
+const PAGE_DOWN: u32 = 0xF72Du32
+const HOME: u32 = 0xF729u32
+const END: u32 = 0xF72Bu32
+
+const KEYS: [(u32, Act); 45] = [
+    ('j', .Down), ('k', .Up), ('g', .Go), ('G', .Bottom), ('o', .Fold), ('O', .FoldAll), ('e', .Done), ('h', .Snooze), ('s', .Star), ('u', .Read), ('x', .Mark)
+    ('z', .Undo), ('/', .Search), ('c', .Compose), ('r', .Reply), ('a', .ReplyAll), ('f', .Forward), ('B', .Browser), ('b', .NewEvent), ('#', .Trash), ('?', .Palette)
+    (DOWN, .Down), (UP, .Up), (' ', .PageDown), (PAGE_DOWN, .PageDown), (PAGE_UP, .PageUp), (HOME, .Top), (END, .Bottom), (TAB, .NextSplit), (0x19u32, .PrevSplit)
+    ('J', .MarkDown), ('K', .MarkUp), ('E', .NotDone), ('R', .Reply), (127u32, .Trash), ('!', .Spam), ('U', .OnlyUnread), ('S', .OnlyStarred), ('.', .Quotes)
+    ('n', .NextLetter), ('p', .PrevLetter), ('1', .Mail), ('2', .Week), ('0', .Week), ('m', .Menu)
+]
+
+/// The keys after `g`.
+const PLACES: [(u32, Act); 12] = [
+    ('g', .Top), ('i', .Inbox), ('s', .OnlyStarred), ('h', .Reminders), ('e', .AllDone), ('t', .AllSent), ('a', .AllMail), ('d', .AllDrafts), ('!', .AllSpam), ('#', .AllTrash), ('o', .GoOther), ('n', .GoNews)
+]
+
+/// What a key press is for.
+pub enum Press { Do(Msg), Type, Nothing }
+
+/// `ch` is the key with Shift applied. `other` means Control or Option was down.
+pub fn press(s: State, ch: u32, cmd: bool, shift: bool, other: bool) -> Press {
+    let ch = if ch == 3u32 || ch == 10u32 { ENTER } else { ch }
+    if cmd {
+        return match ch {
+            'k' => .Do(.Do(.Palette)), 'q' | 'w' => .Do(.Do(.Quit)), 'r' => .Do(.Do(.Refresh))
+            'z' if s.panel is .None | .Menu && s.screen != .Compose => .Do(.Do(.Undo))
+            ENTER if s.panel == .Event => .Do(.Do(.SaveEvent))
+            ENTER if s.screen == .Compose && s.panel == .None => .Do(.Do(if shift { .SendDone } else { .Send }))
+            'a' | 'A' if shift && s.screen == .List && s.panel == .None => .Do(.Do(.MarkAll))
+            'U' | 'u' if shift && s.screen == .Compose => .Do(.Do(.Attach))
+            'O' | 'o' | 'C' | 'c' if shift && s.screen == .Compose => .Do(.Do(.Whom))
+            ',' => .Do(.Do(if s.screen == .Compose { .Discard } else { .Settings }))
+            _ => .Type
+        }
+    }
+    if other && ch is '1' | '2' { return .Do(.Do(if ch == '1' { .First } else { .Second })) }
+    if ch == ESC { return .Do(.Do(.Back)) }
+    // A reply is about to open. What is typed until then is not meant as commands.
+    if s.then is .Some(_) { return .Nothing }
+    if s.panel == .Menu {
+        return match ch { ENTER => .Do(.Pick(.None)), DOWN | UP | 'j' | 'k' => .Do(.PanelMove(ch == DOWN || ch == 'j')), 'm' => .Do(.Do(.Back)), _ => .Nothing }
+    }
+    if s.panel == .Settings { return if s.edit is .None { .Nothing } else if ch == ENTER { .Do(.Do(.SaveSplit)) } else { .Type } }
+    if s.panel == .Event { return if ch == ENTER { .Do(.Do(.SaveEvent)) } else { .Type } }
+    if s.panel != .None {
+        return match ch {
+            ENTER => .Do(.Pick(.None))
+            DOWN | UP => if s.panel == .Search { .Do(.Do(if ch == DOWN { .Down } else { .Up })) } else { .Do(.PanelMove(ch == DOWN)) }
+            _ => .Type
+        }
+    }
+    if s.screen == .Compose || other { return .Type }
+    if s.screen == .Week { return week_key(s, ch, shift) }
+    // As in Superhuman, Enter in an open thread answers everyone.
+    if ch == ENTER && s.screen == .Reader { return .Do(.Do(.ReplyAll)) }
+    if ch == ENTER { return .Do(.Do(if s.sign_in is .Ask | .Client && s.store.rows.len() == 0 { .SignIn } else { .Open })) }
+    if ch == ' ' && shift { return .Do(.Do(.PageUp)) }
+    if s.screen == .Reader && (ch == DOWN || ch == UP) { return .Do(.Wheel(if ch == DOWN { 60.0 } else { -60.0 })) }
+    if s.going { for k in PLACES { if k.0 == ch { return .Do(.Do(k.1)) } } }
+    for k in KEYS { if k.0 == ch { return .Do(.Do(k.1)) } }
+    .Nothing
+}
+
+/// What is under `x`, `y`. The second answer is true when something floating is there, even if it cannot be pressed.
+pub fn under(s: State, x: f32, y: f32) -> (Option<Tap>, bool) {
+    let over = float(s)
+    let i = over.len()
+    while i > 0 {
+        i -= 1
+        if over[i].id != 540 && over[i].at.holds(x, y) {
+            if over[i].find(x, y) is .Some(t) { return (.Some(t), true) }
+            return (.None, true)
+        }
+    }
+    if s.panel is .Palette | .Snooze | .Menu | .Event | .Settings { return (.None, false) }
+    let base = draw(s)
+    i = base.len()
+    while i > 0 {
+        i -= 1
+        if base[i].at.holds(x, y) && base[i].id != 1 {
+            if base[i].find(x, y) is .Some(t) { return (.Some(t), false) }
+            if base[i].id is 2 | 4 | 200 { return (.None, false) }
+        }
+    }
+    (s.slot(x, y), false)
+}
+
+fn Scene.find(c: Scene, x: f32, y: f32) -> Option<Tap> {
+    let (x, y) = (x - c.at.x, y - c.at.y)
+    // The small things on a row come after the row, and are what the hand is after.
+    let best: Option<Tap> = .None
+    let size = std.f32.MAX
+    for h in c.hits { if h.at.holds(x, y) && h.at.w * h.at.h < size { best = .Some(h.tap); size = h.at.w * h.at.h } }
+    best
+}
+
+/// What a click at `x`, `y` means. `.None` leaves it to the Mac's own controls.
+pub fn click(s: State, x: f32, y: f32) -> Option<Msg> {
+    let (tap, on_top) = under(s, x, y)
+    if tap is .Some(t) { return .Some(.Tap(t)) }
+    if on_top { return .None }
+    if s.panel is .Palette | .Snooze | .Menu | .Event | .Settings { return .Some(.Do(.Back)) }
+    .None
+}

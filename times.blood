@@ -1,0 +1,243 @@
+/// Times the way people type them: `8 am`, `3 days`, `aug 7`, `fri 2pm - 3:30pm`, `tomorrow noon for 45 min`.
+namespace bloodhuman
+
+/// Minutes since midnight on day `day`, counted from 1970.
+@derive(Copy, Eq, Show) pub struct Moment { day: i64, min: i64 }
+
+pub fn Moment.plus(m: Moment, minutes: i64) -> Moment {
+    let all = m.day * 1440 + m.min + minutes
+    Moment { day: all / 1440, min: all % 1440 }
+}
+fn moment_at(t: u32, zone: i64) -> Moment { let s = t.to_i64() + zone; Moment { day: s / 86400, min: s % 86400 / 60 } }
+pub fn Moment.unix(m: Moment, zone: i64) -> u32 { (m.day * 86400 + m.min * 60 - zone).to_u32() }
+/// How far local time was, or will be, from Greenwich at `t`. It changes twice a year in most places.
+pub fn State.zone_at(s: State, t: u32) -> i64 {
+    let z = s.zone
+    for i in 0..s.shifts.len() { if i == 0 || s.shifts[i].0 <= t { z = s.shifts[i].1 } }
+    z
+}
+/// The moment `m` on the wall clock here, as Unix time.
+fn State.unix(s: State, m: Moment) -> u32 { m.unix(s.zone_at(m.unix(s.zone))) }
+/// Sunday is 0.
+pub fn week_day(day: i64) -> i64 { (day + 4) % 7 }
+
+/// `3:30 PM`, or `3:30` when `short`.
+pub fn clock_of(min: i64, short: bool) -> str {
+    let (h, m) = (min / 60, min % 60)
+    let t = "${if h % 12 == 0 { 12 } else { h % 12 }}:${if m < 10 { "0" } else { "" }}${m}"
+    if !short { t.push(if h < 12 { " AM" } else { " PM" }) }
+    t
+}
+pub fn day_name(day: i64) -> str { std.time.weekday_short(std.time.weekday(std.time.civil_from_days(day))) }
+/// `Thu, Dec 31`
+pub fn day_words(day: i64) -> str {
+    let d = std.time.civil_from_days(day)
+    "${day_name(day)}, ${std.time.month_short(d.month)} ${d.day.to_u64()}"
+}
+
+const DAYS: [str; 7] = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"]
+const MONTHS: [str; 12] = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
+
+/// `t` in words: letters and digits apart, everything else a gap. A `:` between digits stays.
+fn split_words(t: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let word: str = ""
+    let was = 0u8
+    for c in std.bytes.of_str(small(t)) {
+        let kind = if c >= '0' && c <= '9' || c == ':' || c == '/' || c == '.' { 1u8 } else if c >= 'a' && c <= 'z' { 2u8 } else { 0u8 }
+        if kind != was && word.len > 0 { out.push(std.mem.take(mut word)) }
+        if kind != 0u8 { word.push_byte(c) }
+        was = kind
+    }
+    if word.len > 0 { out.push(move word) }
+    out
+}
+
+/// A whole number with nothing around it.
+fn small_number(t: str) -> Option<i64> {
+    if t.len == 0 || t.len > 9 { return .None }
+    let n: i64 = 0
+    for b in std.bytes.of_str(t) { if b < '0' || b > '9' { return .None }; n = n * 10 + (b - '0').to_i64() }
+    .Some(n)
+}
+
+/// A time of day at `i`: `8`, `8:30`, `8 am`. Moves past it.
+fn read_time(w: Vec<str>, mut i: u64, bare: bool) -> Option<i64> {
+    if i >= w.len() { return .None }
+    if w[i] == "noon" { i += 1; return .Some(720) }
+    if w[i] == "midnight" { i += 1; return .Some(0) }
+    let colon = seek(w[i], ":")
+    let h: i64 = 0
+    let m: i64 = 0
+    if colon is .Some(c) { h = small_number(w[i][0..c])?; m = small_number(w[i][c + 1..w[i].len])? }
+    else { h = small_number(w[i])? }
+    if h > 23 || m > 59 { return .None }
+    let half: str = if i + 1 < w.len() { w[i + 1].clone() } else { "" }
+    if half is "am" | "a" | "pm" | "p" {
+        if h > 12 || h == 0 { return .None }
+        i += 2
+        return .Some((h % 12 + if half.starts_with("p") { 12 } else { 0 }) * 60 + m)
+    }
+    if colon is .None && !bare { return .None }
+    i += 1
+    // People mean the afternoon when they say 3.
+    .Some((if h >= 1 && h < 7 { h + 12 } else { h }) * 60 + m)
+}
+
+fn unit_minutes(w: str) -> i64 {
+    match w {
+        "m" | "min" | "mins" | "minute" | "minutes" => 1, "h" | "hr" | "hrs" | "hour" | "hours" => 60
+        "d" | "day" | "days" => 1440, "w" | "wk" | "week" | "weeks" => 10080, "month" | "months" => 43200, _ => 0
+    }
+}
+
+/// `1.5` is 15.
+fn tenths(t: str) -> Option<i64> {
+    if seek(t, ".") is .Some(p) {
+        if t.len != p + 2 { return .None }
+        return .Some(small_number(if p == 0 { "0" } else { t[0..p] })? * 10 + small_number(t[p + 1..t.len])?)
+    }
+    .Some(small_number(t)? * 10)
+}
+
+/// The start and the end that `t` means, or `.None` when it is not a time. Without a time of day it is 8 in the morning.
+pub fn read_when(t: str, now: Moment) -> Option<(Moment, Moment)> {
+    let w = split_words(t)
+    if w.len() == 0 { return .None }
+    let day: Option<i64> = .None
+    let start: Option<i64> = .None
+    let end: Option<i64> = .None
+    let long: i64 = 30
+    // From `in the evening` and the like, for when no hour is given.
+    let around: Option<i64> = .None
+    // From `2 hours 30 min`: minutes from now, and whether hours or minutes were named.
+    let ahead: i64 = 0
+    let fine = false
+    let i: u64 = 0
+    while i < w.len() {
+        let x = w[i].clone()
+        if x is "at" | "on" | "in" | "from" | "to" | "until" | "next" | "this" | "a" | "st" | "nd" | "rd" | "th" { i += 1; continue }
+        match x {
+            "today" => { day = .Some(now.day); i += 1; continue }
+            "tonight" => { day = .Some(now.day); around = .Some(1080); i += 1; continue }
+            "tomorrow" | "tom" | "tmrw" => { day = .Some(now.day + 1); i += 1; continue }
+            "week" => { day = .Some(now.day + (8 - week_day(now.day)) % 7 + if week_day(now.day) == 1 { 7 } else { 0 }); i += 1; continue }
+            "weekend" => { let d = week_day(now.day); day = .Some(now.day + if d == 6 { 7 } else { 6 - d }); i += 1; continue }
+            "month" => {
+                let d = std.time.civil_from_days(now.day)
+                let m = d.month.to_u64() % 12 + 1
+                let year = d.year + if m == 1 { 1i32 } else { 0i32 }
+                let n = d.day.to_i64()
+                while date_day(year, m, n) is .None { n -= 1 }
+                day = date_day(year, m, n)
+                i += 1
+                continue
+            }
+            "someday" => { day = .Some(now.day + 90); i += 1; continue }
+            "morning" => { around = .Some(480); i += 1; continue }
+            "afternoon" => { around = .Some(780); i += 1; continue }
+            "evening" => { around = .Some(1080); i += 1; continue }
+            "for" => {
+                if i + 2 >= w.len() { return .None }
+                let n = tenths(w[i + 1])?
+                let u = unit_minutes(w[i + 2])
+                if u == 0 || n > 10000 || n == 0 { return .None }
+                long = n * u / 10
+                i += 3
+                continue
+            }
+            _ => {}
+        }
+        if x.len >= 3 && std.bytes.of_str(x)[0] >= 'a' {
+            let hit = false
+            for k in 0..7u64 { if DAYS[k] == clip(x, 3) {
+                let ahead = (k.to_i64() - week_day(now.day) + 7) % 7
+                // Its own date follows more often than not, and then the name says nothing new.
+                if day is .None { day = .Some(now.day + if ahead == 0 { 7 } else { ahead }) }
+                hit = true
+            } }
+            if !hit { for k in 0..12u64 { if MONTHS[k] == clip(x, 3) && i + 1 < w.len() {
+                let n = small_number(w[i + 1])?
+                day = .Some(next_date(now.day, k + 1, n)?)
+                hit = true
+                i += 1
+            } } }
+            if hit { i += 1; continue }
+        }
+        // `1/5`, the month first.
+        if seek(x, "/") is .Some(p) {
+            let (m, n) = (small_number(x[0..p])?, small_number(x[p + 1..x.len])?)
+            if m < 1 || m > 12 { return .None }
+            day = .Some(next_date(now.day, m.to_u64(), n)?)
+            i += 1
+            continue
+        }
+        // `3 days` counts from now.
+        if i + 1 < w.len() && x != "" {
+            let u = unit_minutes(w[i + 1])
+            if u > 0 {
+                let n = tenths(x)?
+                if n == 0 || n > 10000 { return .None }
+                ahead += n * u / 10
+                if u < 1440 || n % 10 != 0 { fine = true }
+                i += 2
+                continue
+            }
+        }
+        let later = i
+        let half = i + 1 < w.len() && w[i + 1] is "am" | "a" | "pm" | "p" || x is "noon" | "midnight"
+        let got = read_time(w, mut later, true)?
+        // `tonight at 9` and `tomorrow morning at 6`.
+        if !half && around is .Some(p) { if p >= 720 && got < 720 { got += 720 } else if p < 720 && got >= 720 { got -= 720 } }
+        // `2 - 3 pm`: the first half of the day is the one of the second.
+        if start is .Some(a) { end = .Some(got); if got < a && got + 720 > a { end = .Some(got + 720) } } else { start = .Some(got) }
+        i = later
+    }
+    if start is .Some(a) && end is .Some(b) {
+        // `9 - 10 pm` was read as nine in the morning.
+        if b - a > 720 && b >= 720 && a < 720 && !small(t).contains("am") { start = .Some(a + 720) }
+    }
+    if ahead > 0 {
+        let to = now.plus(ahead)
+        if fine { return .Some((to, to.plus(long))) }
+        day = .Some(to.day)
+    }
+    if start is .None { start = around }
+    let d = day ?? (if (start ?? 480) <= now.min { now.day + 1 } else { now.day })
+    let from = Moment { day: d, min: start ?? 480 }
+    let to = if end is .Some(b) { if b > from.min { Moment { day: d, min: 0 }.plus(b) } else { Moment { day: d + 1, min: b } } } else { from.plus(long) }
+    .Some((from, to))
+}
+
+/// The next time it is day `n` of month `m`.
+fn next_date(today: i64, m: u64, n: i64) -> Option<i64> {
+    let year = std.time.civil_from_days(today).year
+    for y in 0..5i32 { if date_day(year + y, m, n) is .Some(d) { if d >= today { return .Some(d) } } }
+    .None
+}
+/// Days since 1970 of a date, when there is such a date.
+fn date_day(year: i32, month: u64, day: i64) -> Option<i64> {
+    if month < 1 || month > 12 || day < 1 || day > 31 { return .None }
+    let d: Option<std.time.Date> = try std.time.parse_date("${year}-${two(month.to_i64())}-${two(day)}")
+    .Some(std.time.days_from_civil(d?))
+}
+
+/// The choices of `Remind me`: its words, when that is, and how the time reads.
+pub fn State.naps(s: State) -> Vec<(str, u32, str)> {
+    let now = moment_at(s.now, s.zone)
+    let out: Vec<(str, u32, str)> = []
+    let q = small(s.order.trim())
+    let own = false
+    if q.len > 0 {
+        if read_when(q, now) is .Some(got) { if s.unix(got.0) > s.now { out.push((q.clone(), s.unix(got.0), nap_words(got.0, now))); own = true } }
+    }
+    for name in ["tomorrow", "next week", "this weekend", "someday"] {
+        if q.len > 0 && (!name.starts_with(q) || own && name == q) { continue }
+        if read_when(name, now) is .Some(got) { out.push((name.clone(), s.unix(got.0), if name == "someday" { "¯\\_(ツ)_/¯" } else { nap_words(got.0, now) })) }
+    }
+    out
+}
+fn nap_words(m: Moment, now: Moment) -> str {
+    let far = m.day - now.day > 6
+    "${if far { let d = std.time.civil_from_days(m.day); "${loud(std.time.month_short(d.month))} ${d.day.to_u64()}" } else { loud(day_name(m.day)) }}, ${clock_of(m.min, false)}"
+}

@@ -9,6 +9,8 @@ pub struct Req {
     bearer: str = ""
     kind: str = ""
     body: str = ""
+    /// A file the body waits in while it is sent, for one too large for curl's settings.
+    spool: str = ""
 }
 
 /// `status` is 0 when there was no answer at all.
@@ -32,12 +34,12 @@ fn push_quoted(mut out: str, name: str, value: str) {
 }
 
 pub fn Req.config(r: Req) -> str {
-    let out = "silent\ncompressed\nmax-time = 60\nconnect-timeout = 10\nwrite-out = \"%{stderr}%{http_code}\"\n"
+    let out = "silent\ncompressed\nmax-time = ${if r.spool.len > 0 { 900u32 } else { 60u32 }}\nconnect-timeout = 10\nwrite-out = \"%{stderr}%{http_code}\"\n"
     push_quoted(mut out, "request", r.method)
     push_quoted(mut out, "url", r.url)
     if r.bearer.len > 0 { push_quoted(mut out, "header", "Authorization: Bearer ${r.bearer}") }
     if r.kind.len > 0 { push_quoted(mut out, "header", "Content-Type: ${r.kind}") }
-    if r.body.len > 0 { push_quoted(mut out, "data-binary", r.body) } else if r.method == "POST" { push_quoted(mut out, "data-binary", "") }
+    if r.spool.len > 0 { push_quoted(mut out, "data-binary", "@${r.spool}") } else if r.body.len > 0 { push_quoted(mut out, "data-binary", r.body) } else if r.method == "POST" { push_quoted(mut out, "data-binary", "") }
     out
 }
 
@@ -54,11 +56,22 @@ pub fn run_tool(program: str, args: Vec<str>, input: str) -> Option<std.sys.Outp
     } catch { std.sys.IoError { .. } => .None }
 }
 
-pub layer Wire.Curl: Wire needs { std.sys.Process } {
+pub layer Wire.Curl: Wire needs { std.sys.Fs, std.sys.Process } {
     fn call(req: Req) -> Resp {
         // A body that begins with `@` would name a file.
         if req.body.starts_with("@") { return Resp {} }
-        let .Some(out) = run_tool("/usr/bin/curl", ["-q", "--proto", "=https", "-K", "-"], req.config()) else { return Resp {} }
+        if req.spool.len > 0 {
+            let put = try {
+                let f = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(req.spool), .ReadWriteCreateTrunc, 0o600u32)?
+                defer std.sys.Fs.close_quiet(move f)
+                std.sys.Fs.write_all(f, std.bytes.of_str(req.body))?
+            }
+            // Nothing was sent, which is not the same as no answer.
+            if put is .Err(_) { return Resp { status: 507 } }
+        }
+        let ran = run_tool("/usr/bin/curl", ["-q", "--proto", "=https", "-K", "-"], req.config())
+        if req.spool.len > 0 { let _ = try std.sys.Fs.remove(req.spool) }
+        let .Some(out) = move ran else { return Resp {} }
         Resp { status: std.num.parse_u64(out.stderr.trim()) ?? 0, body: out.stdout.clone() }
     }
 }

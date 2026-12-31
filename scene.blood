@@ -1,0 +1,252 @@
+/// The pieces a picture is made of: tiles with boxes, text and line icons on them. Nothing here knows
+/// about the Mac, so all of it runs in tests.
+namespace bloodhuman
+
+// The colours by day. `night` says what each becomes in the dark.
+pub const PAPER: u32 = 0xFFFFFFu32
+/// White that stays white: words on something dark.
+pub const WHITE: u32 = 0xFEFEFEu32
+/// Paper that lies on top of the rest. By day no eye can tell it from paper.
+pub const CARD: u32 = 0xFDFDFDu32
+pub const CREAM: u32 = 0xFBFAF6u32
+pub const HAIR: u32 = 0xE0E0E0u32
+pub const RIM: u32 = 0xDCDBD7u32
+pub const INK: u32 = 0x141414u32
+pub const SOFT: u32 = 0x707070u32
+pub const FAINT: u32 = 0xA0A0A0u32
+pub const PICK: u32 = 0xF7F6FEu32
+pub const GRAPE: u32 = 0x6D4DB0u32
+pub const SKY: u32 = 0x87BCE8u32
+pub const LILAC: u32 = 0xC9A0D0u32
+pub const LINKED: u32 = 0x4F8FC4u32
+pub const LEAF: u32 = 0x4A9F85u32
+pub const COAL: u32 = 0x1F1E1Cu32
+const COAL_PICK: u32 = 0x353432u32
+const SLATE: u32 = 0x383735u32
+const BADGE: u32 = 0x71706Du32
+const ASH: u32 = 0x959492u32
+
+/// The same colour in the dark.
+pub fn night(c: u32) -> u32 {
+    match c {
+        PAPER => 0x1B1B1Bu32, CARD => 0x262626u32, CREAM => 0x222222u32, HAIR | RIM => 0x303030u32, INK => 0xECECECu32, SOFT => 0x9A9A9Au32, FAINT => 0x727272u32
+        PICK => 0x2B2933u32, GRAPE => 0x8B6BDCu32, LINKED => 0x7DB4E6u32, LEAF => 0x6CC3A8u32, 0xEBE7FAu32 => 0x3B3352u32, 0xDFE2E7u32 => 0x454545u32
+        COAL => 0x2A2A2Au32, COAL_PICK => 0x3C3C3Cu32
+        // What lies on something that is dark by day as well.
+        WHITE | SLATE | BADGE | ASH | 0xBFBEBEu32 | 0x3A3937u32 | 0xF2F0EFu32 | 0x3F3E3Du32 | SKY | LILAC | 0xB9A2F0u32 => c
+        _ => {
+            let (r, g, b) = (c >> 16u32 & 255u32, c >> 8u32 & 255u32, c & 255u32)
+            let (top, low) = (std.num.max(r, std.num.max(g, b)), std.num.min(r, std.num.min(g, b)))
+            // A gray trades places: white is the darkest, black the lightest.
+            if top - low <= 14u32 { let v = 238u32 - g * 211u32 / 255u32; return v << 16u32 | v << 8u32 | v }
+            // A light colour becomes a dark one of its kind, a dark one light, and the ones between stay.
+            let mean = (r + g + b) / 3u32
+            if mean > 175u32 { return blend(c, 0x1B1B1Bu32, 36u32) }
+            if mean < 110u32 { return blend(c, 0xFFFFFFu32, 38u32) }
+            c
+        }
+    }
+}
+fn is_gray(c: u32) -> bool {
+    let (r, g, b) = (c >> 16u32 & 255u32, c >> 8u32 & 255u32, c & 255u32)
+    std.num.max(r, std.num.max(g, b)) - std.num.min(r, std.num.min(g, b)) <= 14u32
+}
+/// The same for words, which need more light than a surface of that colour.
+fn night_ink(c: u32) -> u32 {
+    let n = night(c)
+    if n == c && !is_gray(c) && (c >> 16u32 & 255u32) + (c >> 8u32 & 255u32) + (c & 255u32) < 560u32 { blend(c, 0xFFFFFFu32, 55u32) } else { n }
+}
+/// `keep` parts in a hundred of `a`, and the rest `b`.
+fn blend(a: u32, b: u32, keep: u32) -> u32 {
+    let out = 0u32
+    for shift in [16u32, 8u32, 0u32] { out = out | ((a >> shift & 255u32) * keep + (b >> shift & 255u32) * (100u32 - keep)) / 100u32 << shift }
+    out
+}
+fn darken(mut all: Vec<Scene>) {
+    for i in 0..all.len() {
+        all[i].bg = night(all[i].bg)
+        for k in 0..all[i].spots.len() { all[i].spots[k].color = night(all[i].spots[k].color) }
+        for k in 0..all[i].items.len() {
+            let item = all[i].items[k].clone()
+            all[i].items[k] = match move item {
+                // A dot keeps its colour: that is all it is for.
+                .Box(b) => { let n = b; if n.at.w > 12.0 || is_gray(n.color) { n.color = night(n.color) }; .Box(n) }
+                .Icon(m) => { let n = m; n.color = night(n.color); .Icon(n) }
+                .Text(l) => { let n = move l; for j in 0..n.runs.len() { n.runs[j].look.color = night_ink(n.runs[j].look.color) }; .Text(move n) }
+            }
+        }
+    }
+}
+
+@derive(Copy, Eq) pub enum Face { Plain, Semi, Mono }
+/// How a run of text is set.
+@derive(Copy, Eq) pub struct Look { color: u32, size: u8, face: Face = .Plain, link: bool = false }
+/// `to` is where a link goes, when its words do not say.
+@derive(Eq) pub struct Run { text: str, look: Look, to: str = "" }
+/// One line of text, centred on `y` and cut to `w`. It ends at `x` when `right` is set.
+@derive(Eq) pub struct Line { x: f32, y: f32, w: f32, right: bool, runs: Vec<Run> }
+@derive(Copy, Eq) pub struct Area { x: f32, y: f32, w: f32, h: f32 }
+@derive(Copy, Eq) pub struct Slab { at: Area, round: f32, color: u32 }
+/// A small area of plain colour that needs no pixels of its own.
+@derive(Copy, Eq) pub struct Spot { at: Area, round: f32, color: u32 }
+/// An icon, centred on `x`, `y`.
+@derive(Copy, Eq) pub struct Mark { icon: Icon, x: f32, y: f32, size: f32, color: u32 }
+@derive(Copy, Eq) pub enum Tap { Row(u64), Tab(u8), Do(Act), Pick(u64), Letter(u64), Menu(u64), Word(u64), Thread(u64), File(u64), Slot(u32), Event(u64), Day(i64), Drop(u64), Answer(u64), Set(u64) }
+@derive(Copy) pub struct Hit { at: Area, tap: Tap }
+
+/// What is drawn, back to front.
+@derive(Eq) pub enum Item { Box(Slab), Text(Line), Icon(Mark) }
+
+/// One tile. A tile whose items did not change is moved, not drawn again. `id` says which one it is
+/// from one picture to the next.
+pub struct Scene { id: u64, at: Area, bg: u32 = PAPER, round: f32 = 0.0, shadow: bool = false, items: Vec<Item> = [], spots: Vec<Spot> = [], hits: Vec<Hit> = [] }
+
+pub fn Area.holds(a: Area, x: f32, y: f32) -> bool { x >= a.x && x < a.x + a.w && y >= a.y && y < a.y + a.h }
+pub fn Area.end(a: Area) -> f32 { a.x + a.w }
+pub fn Area.foot(a: Area) -> f32 { a.y + a.h }
+fn area(x: f32, y: f32, w: f32, h: f32) -> Area { Area { x, y, w, h } }
+
+fn plain(color: u32, size: u8) -> Look { Look { color, size } }
+fn semi(color: u32, size: u8) -> Look { Look { color, size, face: .Semi } }
+fn mono(color: u32, size: u8) -> Look { Look { color, size, face: .Mono } }
+fn run(t: str, look: Look) -> Run { Run { text: t.clone(), look } }
+
+fn tile(id: u64, at: Area, bg: u32) -> Scene { Scene { id, at, bg } }
+fn Scene.text(mut c: Scene, x: f32, y: f32, w: f32, t: str, l: Look) { if t.len > 0 && w > 0.0 { c.items.push(.Text(Line { x, y, w, right: false, runs: [run(t, l)] })) } }
+fn Scene.end(mut c: Scene, x: f32, y: f32, t: str, l: Look) { if t.len > 0 { c.items.push(.Text(Line { x, y, w: 400.0, right: true, runs: [run(t, l)] })) } }
+fn Scene.runs(mut c: Scene, x: f32, y: f32, w: f32, move runs: Vec<Run>) { if w > 0.0 { c.items.push(.Text(Line { x, y, w, right: false, runs })) } }
+fn Scene.box(mut c: Scene, at: Area, round: f32, color: u32) { c.items.push(.Box(Slab { at, round, color })) }
+fn Scene.spot(mut c: Scene, at: Area, round: f32, color: u32) { c.spots.push(Spot { at, round, color }) }
+fn Scene.icon(mut c: Scene, icon: Icon, x: f32, y: f32, color: u32) { c.items.push(.Icon(Mark { icon, x, y, size: 20.0, color })) }
+fn Scene.hit(mut c: Scene, at: Area, tap: Tap) { c.hits.push(Hit { at, tap }) }
+
+/// An icon that can be pressed. It darkens under the mouse.
+fn Scene.button(mut c: Scene, s: State, icon: Icon, x: f32, y: f32, tap: Tap) {
+    c.icon(icon, x, y, if s.hover == .Some(tap) { INK } else { 0x808080u32 })
+    c.hit(area(x - 14.5, y - 15.0, 29.0, 30.0), tap)
+}
+/// A key as it looks on a keyboard, ending at `x`. Gives back how wide it is.
+fn Scene.keycap(mut c: Scene, x: f32, y: f32, key: str, size: u8) -> f32 {
+    let look = plain(WHITE, size)
+    let w = std.num.max(measure(key, look) + 12.0, 22.0)
+    c.box(area(x - w, y - 11.0, w, 22.0), 4.0, BADGE)
+    c.text(x - w + (w - measure(key, look)) / 2.0, y, w, key, look)
+    w
+}
+
+/// Whether a tile needs colour. Gray ones take a quarter of the memory.
+pub fn Scene.colored(c: Scene) -> bool {
+    if tinted(c.bg) { return true }
+    for i in c.items {
+        match i {
+            .Box(b) => if tinted(b.color) { return true }
+            .Icon(m) => if tinted(m.color) { return true }
+            .Text(l) => for r in l.runs { if tinted(r.look.color) || has_emoji(r.text) { return true } }
+        }
+    }
+    false
+}
+fn tinted(c: u32) -> bool { c >> 16u32 & 255u32 != c & 255u32 || c >> 8u32 & 255u32 != c & 255u32 }
+/// Emoji carry their own colours. All of the common ones start with these bytes.
+fn has_emoji(t: str) -> bool {
+    let b = std.bytes.of_str(t)
+    for i in 0..b.len() { if b[i] == 0xF0u8 || b[i] == 0xE2u8 && i + 1 < b.len() && b[i + 1] >= 0x98u8 && b[i + 1] <= 0x9Eu8 { return true } }
+    false
+}
+
+/// How wide the letters from space to `~` are in the Mac's own font, in tenths of a point at 14 points.
+const PLAIN_WIDTHS: [u8; 95] = [
+    38u8,42u8,65u8,87u8,87u8,128u8,98u8,40u8,52u8,52u8,65u8,87u8,40u8,65u8,40u8,41u8,87u8,63u8,83u8,86u8,89u8,85u8,88u8,78u8,88u8,88u8,40u8,40u8,87u8,87u8,87u8,70u8
+    127u8,93u8,91u8,99u8,100u8,82u8,79u8,103u8,102u8,36u8,74u8,91u8,78u8,121u8,102u8,107u8,87u8,107u8,90u8,88u8,87u8,102u8,93u8,134u8,94u8,90u8,91u8,52u8,41u8,52u8,87u8,80u8,68u8
+    76u8,84u8,77u8,84u8,78u8,49u8,84u8,81u8,33u8,33u8,75u8,34u8,120u8,80u8,81u8,84u8,84u8,52u8,72u8,49u8,80u8,74u8,107u8,72u8,75u8,74u8,52u8,35u8,52u8,87u8
+]
+
+/// About how wide `t` is. Good to a point or two, which is enough to lay things side by side.
+pub fn measure(t: str, l: Look) -> f32 {
+    let n = 0u32
+    let count = 0u32
+    for c in std.bytes.of_str(t) {
+        if c & 0xC0u8 == 0x80u8 { continue }
+        count += 1u32
+        n += if c >= 32u8 && c < 127u8 { PLAIN_WIDTHS[(c - 32u8).to_u64()].to_u32() } else { 100u32 }
+    }
+    let size = l.size.to_f32()
+    match l.face {
+        .Mono => count.to_f32() * size * 0.6187
+        .Plain => n.to_f32() * size / 140.0 * if size < 18.0 { 1.0 } else { 0.965 }
+        .Semi => n.to_f32() * size / 140.0 * if size < 18.0 { 1.045 } else { 1.01 }
+    }
+}
+
+/// `t` broken between words into lines no wider than `w`, at most `most` of them. The last one is left whole.
+fn wrap(t: str, l: Look, w: f32, most: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let line: str = ""
+    for word in std.text.split(t, " ") {
+        if line.len > 0 && out.len() + 1 < most && measure(line, l) + measure(word, l) + 4.0 > w { out.push(std.mem.take(mut line)) }
+        if line.len > 0 { line.push(" ") }
+        line.push(word)
+    }
+    out.push(move line)
+    out
+}
+
+@derive(Copy, Eq, Show) @repr(u8)
+pub enum Icon {
+    Menu, Compose, Search, Check, Clock, Bolt, Back, Up, Down, Left, Right, Close, Mail, Calendar, Reply, ReplyAll, Forward
+    Star, Clip, Bin, People, Video, Pin, Notes, Plus, Out, Undo, Stop, Eye, Go, File
+}
+
+/// The lines of an icon on a 20 by 20 grid, from the top left: `M`ove, `L`ine, `C`urve, `Z` to close,
+/// `R`ounded box (x, y, w, h, corner) and `O` (middle, radius). A number is in tenths.
+pub fn Icon.lines(i: Icon) -> view str {
+    match i {
+        .Menu => "M22 50L178 50M22 100L178 100M22 150L178 150"
+        .Compose => "M118 30L62 30C40 30 25 45 25 67L25 133C25 155 40 170 62 170L128 170C150 170 165 155 165 133L165 90M82 122L88 90L140 22C146 14 172 32 166 41L112 110Z"
+        .Search => "O92 85 68M135 137L160 175"
+        .Check => "M20 108L72 158L180 45"
+        .Clock => "R25 25 150 150 38M100 62L100 105L138 105"
+        .Bolt => "M122 18L28 112L92 112L78 182L172 88L108 88Z"
+        .Back => "M175 100L28 100M85 42L28 100L85 158"
+        .Up => "M28 132L100 65L172 132"
+        .Down => "M28 68L100 135L172 68"
+        .Left => "M130 28L65 100L130 172"
+        .Right => "M70 28L135 100L70 172"
+        .Close => "M35 35L165 165M165 35L35 165"
+        .Mail => "R18 38 164 124 25M30 62L85 105C95 112 105 112 115 105L170 62"
+        .Calendar => "R25 38 150 134 28M25 80L175 80M62 20L62 54M138 20L138 54M122 172C122 140 140 128 175 128"
+        .Reply => "M70 48L25 92L70 136M25 92L130 92C160 92 172 112 172 150"
+        .ReplyAll => "M62 48L18 92L62 136M100 48L56 92L100 136M56 92L140 92C165 92 176 112 176 150"
+        .Forward => "M130 48L175 92L130 136M175 92L70 92C40 92 28 112 28 150"
+        .Star => "M100 22L124 74L180 80L138 118L150 174L100 145L50 174L62 118L20 80L76 74Z"
+        .Clip => "M165 92L98 160C78 180 48 178 34 160C20 142 24 118 40 102L112 32C126 18 148 20 158 34C168 48 164 64 154 74L84 142C76 150 64 148 60 140C56 132 60 124 66 118L126 60"
+        .Bin => "M25 52L175 52M42 52L50 160C51 170 58 176 68 176L132 176C142 176 149 170 150 160L158 52M70 52L74 28L126 28L130 52M82 82L84 146M118 82L116 146"
+        .People => "O62 58 24M22 160L22 145C22 95 102 95 102 145L102 160ZO140 62 22M124 108C150 98 180 112 180 145L180 160L126 160"
+        .Video => "R18 45 120 110 26M138 88L180 58L180 142L138 112"
+        .Pin => "M100 184C60 140 35 115 35 82C35 0 165 0 165 82C165 115 140 140 100 184ZO100 80 22"
+        .Notes => "M25 45L175 45M25 85L175 85M25 125L90 125M25 165L90 165R112 118 62 46 22"
+        .Plus => "M100 25L100 175M25 100L175 100"
+        .Out => "M88 128L45 128C32 128 25 120 25 108L25 58C25 46 32 38 45 38L128 38C140 38 148 46 148 58L148 78R108 98 68 54 14"
+        .Undo => "M65 38L25 78L65 118M25 78L125 78C190 78 190 165 125 165L80 165"
+        .Stop => "O100 100 78M45 45L155 155"
+        .Eye => "M15 100C60 30 140 30 185 100C140 170 60 170 15 100ZO100 100 24"
+        .Go => "M25 100L172 100M115 42L172 100L115 158"
+        .File => "M115 20L55 20C45 20 38 27 38 37L38 163C38 173 45 180 55 180L145 180C155 180 162 173 162 163L162 67ZM115 20L115 67L162 67"
+    }
+}
+
+/// One step of an icon: the letter, and up to six numbers in tenths.
+pub fn step(b: [u8], mut at: u64, mut n: [f32; 6]) -> u8 {
+    if at >= b.len() { return 0u8 }
+    let what = b[at]
+    at += 1
+    let k: u64 = 0
+    while at < b.len() && (b[at] == ' ' || b[at] >= '0' && b[at] <= '9') {
+        if b[at] == ' ' { at += 1; continue }
+        let v = 0u32
+        while at < b.len() && b[at] >= '0' && b[at] <= '9' { v = v * 10u32 + (b[at] - '0').to_u32(); at += 1 }
+        if k < 6 { n[k] = v.to_f32() / 10.0 }
+        k += 1
+    }
+    what
+}

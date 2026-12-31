@@ -6,6 +6,9 @@ pub const STARRED: u16 = 2u16
 pub const INBOX: u16 = 4u16
 /// A snooze that has ended: the thread sorts by the time it came back.
 pub const WOKE: u16 = 16u16
+/// A newsletter, and a notice from a machine.
+pub const NEWS: u16 = 32u16
+pub const ROBOT: u16 = 64u16
 
 /// One thread. Its sender, address, subject and snippet sit back to back in `Store.text` at `at`.
 @derive(Copy, Eq)
@@ -21,11 +24,9 @@ pub struct Row {
     name: u8 = 0u8
     email: u8 = 0u8
     count: u8 = 1u8
-    split: Split = .Important
+    /// Which tab it is in.
+    split: u8 = IMPORTANT
 }
-
-@derive(Copy, Eq, Show) @repr(u8)
-pub enum Split { Important, Newsletters, Other }
 
 /// What the network hands over for one thread.
 @derive(Eq)
@@ -35,7 +36,8 @@ pub struct Thread {
     ts: u32 = 0u32
     flags: u16 = 0u16
     count: u8 = 1u8
-    split: Split = .Important
+    /// Which tab it is in.
+    split: u8 = IMPORTANT
     name: str = ""
     email: str = ""
     subject: str = ""
@@ -101,8 +103,8 @@ pub fn Store.put(mut s: Store, t: Thread) {
     s.text.push(snippet)
     if s.find(t.id) is .Some(i) {
         let old = s.rows[i]
-        // A reply ends a snooze.
-        if !old.asleep() || row.ts <= old.ts { row.snooze = old.snooze; row.set(WOKE, old.has(WOKE)) }
+        // An answer ends a snooze. My own does not bring the thread back to the inbox.
+        if !old.asleep() || row.ts <= old.ts || !row.has(INBOX) { row.snooze = old.snooze; row.set(WOKE, old.has(WOKE)) }
         s.dead += s.rows[i].size()
         let _ = try s.rows.remove(i)
     }
@@ -174,7 +176,7 @@ pub fn holds(hay: [u8], needle: [u8]) -> bool {
 }
 
 /// What the list shows: one split, or every thread that has all the words of a search.
-pub fn Store.pick(s: Store, split: Split, query: str, mut out: Vec<u32>) {
+pub fn Store.pick(s: Store, split: u8, query: str, mut out: Vec<u32>) {
     out.clear()
     let words: Vec<str> = []
     for w in std.text.split(small(query), " ") { if w.len > 0 { words.push(w.clone()) } }
@@ -193,17 +195,22 @@ pub fn Store.pick(s: Store, split: Split, query: str, mut out: Vec<u32>) {
 }
 
 /// How many unread threads each split holds.
-pub fn Store.unread(s: Store) -> [u64; 3] {
-    let n: [u64; 3] = [0, 0, 0]
-    for r in s.rows {
-        if r.has(INBOX) && r.has(UNREAD) && !r.asleep() {
-            match r.split { .Important => n[0] += 1, .Newsletters => n[1] += 1, .Other => n[2] += 1 }
-        }
-    }
+pub fn Store.unread(s: Store) -> [u64; 9] {
+    let n: [u64; 9] = [0, 0, 0, 0, 0, 0, 0, 0, 0]
+    for r in s.rows { if r.has(INBOX) && r.has(UNREAD) && !r.asleep() { n[std.num.min(r.split.to_u64(), MOST_SPLITS)] += 1 } }
     n
 }
 
-const MAGIC: u32 = 0x314B5053u32
+/// Put every thread in the tab it fits, by what is known here.
+pub fn Store.sort(mut s: Store, splits: Vec<Split>) {
+    for i in 0..s.rows.len() {
+        let r = s.rows[i]
+        let f = Facts { name: s.name(r).to_owned(), email: s.email(r).to_owned(), subject: s.subject(r).to_owned(), news: r.has(NEWS), other: r.has(ROBOT) }
+        s.rows[i].split = sort_mail(f, splits)
+    }
+}
+
+const MAGIC: u32 = 0x324B5053u32
 
 /// The cache file: a header, the rows, the text, then the changes Gmail has not confirmed.
 pub fn Store.save(mut s: Store, ops: Vec<Op>) -> Vec<u8> {
@@ -225,7 +232,7 @@ pub fn Store.save(mut s: Store, ops: Vec<Op>) -> Vec<u8> {
         out.push(r.name)
         out.push(r.email)
         out.push(r.count)
-        out.push(match r.split { .Important => 0u8, .Newsletters => 1u8, .Other => 2u8 })
+        out.push(r.split)
     }
     out.push_bytes(std.bytes.of_str(s.text))
     for op in ops {
@@ -256,7 +263,7 @@ pub fn Store.load(data: [u8]) -> Option<(Store, Vec<Op>)> {
         let name = r.u8()?
         let email = r.u8()?
         let n = r.u8()?
-        let split = match r.u8()? { 0u8 => Split.Important, 1u8 => Split.Newsletters, _ => Split.Other }
+        let split = r.u8()?
         let row = Row { id, hist, ts, snooze, at, subject, snippet, flags, name, email, count: n, split }
         if at.to_u64() + row.size() > text { return .None }
         s.rows.push(row)

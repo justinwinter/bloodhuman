@@ -1,0 +1,169 @@
+/// The Settings card: how it looks, the signature, the accounts and the tabs over the list.
+namespace bloodhuman
+
+const SET_ROW: f32 = 44.0
+const SET_W: f32 = 700.0
+
+fn State.settings_at(s: State) -> Area {
+    let h = std.num.min(378.0 + (s.prefs.splits.len() + if s.edit == .Some(s.prefs.splits.len()) { 1 } else { 0 }).to_f32() * SET_ROW, s.h - 60.0)
+    let w = std.num.min(SET_W, s.w - 40.0)
+    area((s.w - w) / 2.0, std.num.max((s.h - h) / 2.0 - 10.0, 44.0), w, h)
+}
+const TABS_AT: f32 = 284.0
+
+/// Where the name and the rule of the tab being changed are typed.
+pub fn State.split_place(s: State, f: Field) -> Option<Area> {
+    let k = s.edit?
+    if s.panel != .Settings { return .None }
+    let at = s.settings_at()
+    let y = at.y + TABS_AT + (k + 1).to_f32() * SET_ROW - 10.0
+    .Some(if f == .SplitName { area(at.x + 36.0, y, 128.0, 20.0) } else { area(at.x + 180.0, y, at.w - 290.0, 20.0) })
+}
+
+/// A choice that is on or off.
+fn Scene.pill(mut c: Scene, s: State, x: f32, y: f32, word: str, on: bool, tap: Tap) -> f32 {
+    let l = semi(if on { WHITE } else { SOFT }, 13u8)
+    let w = measure(word, l) + 24.0
+    c.box(area(x, y - 14.0, w, 28.0), 14.0, if on { GRAPE } else if s.hover == .Some(tap) { 0xD8D8D8u32 } else { 0xE4E4E4u32 })
+    c.text(x + 12.0, y, w, word, l)
+    c.hit(area(x, y - 16.0, w, 32.0), tap)
+    w
+}
+
+fn settings(mut out: Vec<Scene>, s: State) {
+    let at = s.settings_at()
+    let back = tile(560, at, CARD)
+    back.round = 12.0
+    back.shadow = true
+    out.push(move back)
+    let c = tile(561, at, CARD)
+    c.round = 12.0
+    let (left, right): (f32, f32) = (36.0, 180.0)
+    c.text(left, 38.0, 300.0, "Settings", plain(INK, 22u8))
+    c.button(s, .Close, at.w - 36.0, 38.0, .Do(.Back))
+    let title = semi(INK, 14u8)
+    let y: f32 = 90.0
+    c.text(left, y, 140.0, "Appearance", title)
+    let x = right
+    for k in 0..3u64 { let (word, on) = match k { 0 => ("Like the Mac", s.prefs.theme == .Auto), 1 => ("Light", s.prefs.theme == .Light), _ => ("Dark", s.prefs.theme == .Dark) }; x += c.pill(s, x, y, word, on, .Set(k)) + 8.0 }
+    y += SET_ROW
+    c.text(left, y, 140.0, "Pictures", title)
+    x = right + c.pill(s, right, y, if s.prefs.pictures { "On" } else { "Off" }, s.prefs.pictures, .Set(3)) + 14.0
+    c.text(x, y, at.w - x - 30.0, if s.prefs.pictures { "Mail shows its pictures. Hidden trackers are left out." } else { "Mail shows its layout, without pictures." }, plain(SOFT, 13u8))
+    y += SET_ROW
+    c.text(left, y, 140.0, "Signature", title)
+    x = right + c.pill(s, right, y, if s.prefs.sign { "On" } else { "Off" }, s.prefs.sign, .Set(4)) + 14.0
+    let sign = one_line(clip(s.sign_text(), 200))
+    c.text(x, y, at.w - x - 100.0, if sign.len > 0 { sign } else { "Gmail has no signature for this account" }, plain(if sign.len > 0 { INK } else { SOFT }, 13u8))
+    c.end(at.w - 30.0, y, "Reload", semi(LINKED, 13u8))
+    c.hit(area(at.w - 80.0, y - 16.0, 56.0, 32.0), .Set(5))
+    y += SET_ROW
+    c.text(left, y, 140.0, "Account", title)
+    c.text(right, y, at.w - right - 150.0, "${if s.me.len > 0 { s.me.clone() } else { "Not signed in" }}${if s.mate.len > 0 { "   ·   ${s.mate}" } else { "" }}", plain(INK, 14u8))
+    let word = if s.pair { "Switch" } else { "Add account" }
+    c.end(at.w - 30.0, y, word, semi(LINKED, 13u8))
+    c.hit(area(at.w - 40.0 - measure(word, semi(LINKED, 13u8)), y - 16.0, measure(word, semi(LINKED, 13u8)) + 16.0, 32.0), .Do(if s.pair { .Swap } else { .Second }))
+    c.box(area(left, y + 27.0, at.w - 66.0, 1.0), 0.0, HAIR)
+    y = TABS_AT
+    c.text(left, y, 140.0, "Inbox tabs", title)
+    c.text(right, y, at.w - right - 110.0, "Important has what no other tab takes", plain(SOFT, 13u8))
+    if s.prefs.splits.len() < MOST_SPLITS { c.end(at.w - 30.0, y, "Add tab", semi(LINKED, 13u8)); c.hit(area(at.w - 88.0, y - 16.0, 64.0, 32.0), .Set(6)) }
+    let n = s.prefs.splits.len() + if s.edit == .Some(s.prefs.splits.len()) { 1 } else { 0 }
+    for i in 0..n {
+        y += SET_ROW
+        if s.edit == .Some(i) {
+            c.box(area(left - 10.0, y - 17.0, 144.0, 34.0), 5.0, GRAPE)
+            c.box(area(left - 9.0, y - 16.0, 142.0, 32.0), 4.0, CARD)
+            c.box(area(right - 10.0, y - 17.0, at.w - 270.0, 34.0), 5.0, GRAPE)
+            c.box(area(right - 9.0, y - 16.0, at.w - 272.0, 32.0), 4.0, CARD)
+            c.end(at.w - 30.0, y, "Save", semi(GRAPE, 14u8))
+            c.hit(area(at.w - 74.0, y - 16.0, 50.0, 32.0), .Do(.SaveSplit))
+            continue
+        }
+        let p = s.prefs.splits[i]
+        let on = s.hover == .Some(.Set(100 + i)) || s.hover == .Some(.Set(200 + i)) || s.hover == .Some(.Set(300 + i))
+        if on { c.box(area(left - 14.0, y - 20.0, at.w - 40.0, 40.0), 5.0, 0xF6F6F6u32) }
+        c.text(left, y, 134.0, p.name, plain(INK, 14u8))
+        c.text(right, y, at.w - right - 110.0, match p.rule { "is:news" => "Newsletters and offers", "is:other" => "Receipts, alerts and notices from machines", _ => p.rule.clone() }, plain(SOFT, 14u8))
+        c.hit(area(left - 14.0, y - 20.0, at.w - 40.0, 40.0), .Set(100 + i))
+        if i > 0 { c.items.push(.Icon(Mark { icon: .Up, x: at.w - 78.0, y, size: 14.0, color: if s.hover == .Some(.Set(300 + i)) { INK } else { 0x808080u32 } })); c.hit(area(at.w - 92.0, y - 15.0, 28.0, 30.0), .Set(300 + i)) }
+        c.items.push(.Icon(Mark { icon: .Close, x: at.w - 44.0, y, size: 13.0, color: if s.hover == .Some(.Set(200 + i)) { INK } else { 0x808080u32 } }))
+        c.hit(area(at.w - 58.0, y - 15.0, 28.0, 30.0), .Set(200 + i))
+    }
+    y += SET_ROW
+    c.text(left, y - 2.0, at.w - 66.0, "Rules: from:acme.com   to:team@   subject:invoice   label:clients. A comma means either, a space means both.", plain(FAINT, 12u8))
+    out.push(move c)
+}
+
+/// The signature as plain text.
+pub fn State.sign_text(s: State) -> str { bare(html_text(s.prefs.signature)).trim().clone() }
+
+/// A click on number `n` of the card.
+fn State.set(mut s: State, n: u64) {
+    match n {
+        0 => s.prefs.theme = .Auto
+        1 => s.prefs.theme = .Light
+        2 => s.prefs.theme = .Dark
+        3 => { s.prefs.pictures = !s.prefs.pictures; s.layout = true }
+        4 => s.prefs.sign = !s.prefs.sign
+        5 => { s.person_jobs.push(.Signature); s.say("Asking Gmail for your signature") }
+        6 => if s.prefs.splits.len() < MOST_SPLITS { s.edit_split(s.prefs.splits.len()) }
+        _ => {
+            let i = n % 100
+            if i >= s.prefs.splits.len() { return }
+            if n < 200 { s.edit_split(i); return }
+            s.edit = .None
+            s.undo.push(.Splits { splits: s.prefs.splits.clone() })
+            if n < 300 { s.say("Removed ${s.prefs.splits[i].name}"); let _ = try s.prefs.splits.remove(i) }
+            else if i > 0 { let p = s.prefs.splits[i].clone(); let _ = try s.prefs.splits.remove(i); let _ = try s.prefs.splits.insert(i - 1, p); s.say("Moved") }
+            s.offer = true
+            s.sort_again()
+        }
+    }
+    s.new_prefs = true
+}
+
+/// Change tab `i`, or make a new one when there is no such tab.
+fn State.edit_split(mut s: State, i: u64) {
+    s.edit = .Some(i)
+    let (name, rule): (str, str) = if i < s.prefs.splits.len() { (s.prefs.splits[i].name.clone(), s.prefs.splits[i].rule.clone()) } else { ("", "") }
+    s.edit_name = move name
+    s.edit_rule = move rule
+    s.focus = .Some(.SplitName)
+}
+
+fn State.save_split(mut s: State) {
+    let .Some(i) = s.edit else { return }
+    let name = one_line(s.edit_name)
+    let rule = one_line(s.edit_rule)
+    if name.len == 0 { s.say("Give the tab a name"); return }
+    let bad = rule_trouble(rule)
+    if bad.len > 0 { s.say(bad); return }
+    s.undo.push(.Splits { splits: s.prefs.splits.clone() })
+    let p = Split { name: clip(name, 24).to_owned(), rule }
+    if i < s.prefs.splits.len() { s.prefs.splits[i] = p } else {
+        // A new tab comes first, so that it can take mail from the ones that were there.
+        let _ = try s.prefs.splits.insert(0, p)
+    }
+    s.edit = .None
+    s.say("Saved ${name}")
+    s.offer = true
+    s.new_prefs = true
+    s.sort_again()
+}
+
+/// Put every thread in its tab again. What this Mac does not know, such as labels, comes with the next fetch.
+pub fn State.sort_again(mut s: State) {
+    let was = s.here()
+    s.store.sort(s.prefs.splits)
+    if s.split.to_u64() > s.prefs.splits.len() { s.split = IMPORTANT }
+    s.follow(was)
+    s.inbox_jobs.push(.Splits { splits: s.prefs.splits.clone() })
+    s.person_jobs.push(.Splits { splits: s.prefs.splits.clone() })
+    if needs_fetch(s.prefs.splits) && s.linked { s.inbox_jobs.push(.Refresh { known: [] }); s.busy = true }
+}
+
+/// The name of tab `n`.
+pub fn State.split_name(s: State, n: u8) -> str { let i = n.to_u64(); if i > 0 && i <= s.prefs.splits.len() { s.prefs.splits[i - 1].name.clone() } else { "Important" } }
+/// The tab with this rule, or Important.
+fn State.split_for(s: State, rule: str) -> u8 { for i in 0..s.prefs.splits.len() { if s.prefs.splits[i].rule == rule { return (i + 1).to_u8() } }; IMPORTANT }

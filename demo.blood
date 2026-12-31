@@ -31,12 +31,12 @@ pub fn State.fill_demo(mut s: State, count: u64) {
     for i in 0..count {
         let kind = i % 7
         let age = (i * 1373 + (i * i * 37) % 900).to_u32()
-        let (name, email, subject, split) = if kind == 3 { let l = LISTS[(i / 7) % 5]; (l.0, l.1, l.2, Split.Newsletters) }
-            else if kind == 5 { let r = ROBOT_MAIL[(i / 7) % 5]; (r.0, r.1, r.2, Split.Other) }
-            else { let p = PEOPLE[(i * 5) % 12]; (p.0, p.1, SUBJECTS[(i * 7 + i / 12) % 12], Split.Important) }
+        let (name, email, subject, kind_flag) = if kind == 3 { let l = LISTS[(i / 7) % 5]; (l.0, l.1, l.2, NEWS) }
+            else if kind == 5 { let r = ROBOT_MAIL[(i / 7) % 5]; (r.0, r.1, r.2, ROBOT) }
+            else { let p = PEOPLE[(i * 5) % 12]; (p.0, p.1, SUBJECTS[(i * 7 + i / 12) % 12], 0u16) }
         rows.push(Thread {
-            id: i + 1, hist: 1, ts: s.now - 420u32 - age, flags: if i % 3 == 0 && i < 40 { INBOX | UNREAD } else if i == 4 { INBOX | STARRED } else { INBOX }
-            count: if kind == 1 { 3u8 } else { 1u8 }, split, name: name.clone(), email: email.clone(), subject: subject.clone()
+            id: i + 1, hist: 1, ts: s.now - 420u32 - age, flags: kind_flag | if i % 3 == 0 && i < 40 { INBOX | UNREAD } else if i == 4 { INBOX | STARRED } else { INBOX }
+            count: if kind == 1 { 3u8 } else { 1u8 }, split: sort_mail(Facts { name: name.clone(), email: email.clone(), subject: subject.clone(), news: kind_flag == NEWS, other: kind_flag == ROBOT }, s.prefs.splits), name: name.clone(), email: email.clone(), subject: subject.clone()
             snippet: "${LINES[(i * 3) % 8]} ${LINES[(i * 5 + 1) % 8]}"
         })
     }
@@ -60,17 +60,20 @@ pub fn State.answer_demo(mut s: State) {
                     let first: str = s.store.name(r).to_owned()
                     let text = "Hi${if mine { "" } else { " there" }},\n\n${LINES[(id * 3 + k + 5) % 8]} ${LINES[(id * 5 + k + 4) % 8]}\n\n${LINES[(id * 3 + k + 7) % 8]}\n\n${if mine { "Thanks" } else { first }}"
                     let quote = text.len
+                    let html: str = if r.has(NEWS) { demo_letter(s.title(r), first) } else { "" }
                     if k > 0 { text.push("\n\nOn Tuesday, ${first} wrote:\n> ${LINES[id % 8]}") }
-                    letters.push(Letter { from: first.clone(), email: s.store.email(r).to_owned(), to: s.me.clone(), ts: r.ts - ((n - 1 - k) * 5400).to_u32(), text, quote, message_id: "<${id}.${k}@example>", mine })
+                    letters.push(Letter { id: "${id}.${k}", from: first.clone(), email: s.store.email(r).to_owned(), to: s.me.clone(), ts: r.ts - ((n - 1 - k) * 5400).to_u32(), text, quote, html, files: if id == 2 && k + 1 == n { [File { name: "Q1 budget.pdf", size: 48213, id: "x" }] } else { [] }, message_id: "<${id}.${k}@example>", mine })
                 }
                 s.hear(.Opened { id, letters })
             }
             .Send { .. } => s.hear(.Sent)
-            .Find { query } => {
+            .Find { query, .. } => {
                 let ids: Vec<u64> = []
                 for i in s.view { ids.push(s.store.rows[i.to_u64()].id) }
-                s.hear(.Found { query, ids })
+                s.hear(.Found { query, ids, next: "", more: false })
             }
+            .Signature => s.hear(.Signature { html: "<b>Ada Example</b><br>Orchard Works" })
+            .Labels => s.hear(.Labels { names: ["Clients", "Family", "Receipts", "Travel"] })
             _ => {}
         }
     }
@@ -78,4 +81,30 @@ pub fn State.answer_demo(mut s: State) {
     for job in move changes {
         match move job { .Change { op } => s.hear(.Settled { op }), .Refresh { .. } => s.hear(.Synced), _ => {} }
     }
+}
+
+/// A made-up week.
+pub fn State.fill_week(mut s: State) {
+    let sunday = s.today() - week_day(s.today())
+    let plan: [(i64, i64, i64, str, u8); 15] = [
+        (1, 600, 630, "Standup", 0u8), (1, 660, 720, "Design review", 0u8), (1, 840, 900, "Call with Northwind", 1u8), (2, 510, 570, "Fjord weekly sync", 1u8), (2, 600, 630, "Standup", 0u8)
+        (2, 780, 870, "Write launch post", 3u8), (3, 540, 660, "Hiring loop", 0u8), (3, 690, 750, "Lunch with Mia", 3u8), (4, 570, 600, "Standup", 0u8), (4, 660, 1020, "Deep work: ship the small one", 0u8)
+        (5, 570, 600, "Standup", 0u8), (5, 840, 900, "Q1 budget", 1u8), (5, 870, 930, "Contract redlines", 4u8), (6, 600, 690, "Run, long and slow", 3u8), (0, 1080, 1170, "Dinner at Lena's", 3u8)
+    ]
+    for p in plan {
+        let day = sunday + p.0
+        s.cal.events.push(Event { id: "e${s.cal.events.len()}", title: p.3.clone(), from: Moment { day, min: p.1 }, to: Moment { day, min: p.2 }, color: p.4, place: if p.4 == 1u8 { "Room 4" } else { "" }, link: if p.4 == 0u8 { "https://meet.example/abc" } else { "" } })
+    }
+    s.cal.events.push(Event { id: "w", title: "Office closed", from: Moment { day: sunday + 4, min: 0 }, to: Moment { day: sunday + 5, min: 0 }, whole: true, color: 2u8 })
+    s.cal.calendars = ["Work", "Shared", "Holidays", "Home"]
+    s.cal.zone = "America/New_York"
+}
+
+/// A made-up newsletter with a layout and pictures.
+fn demo_letter(title: str, from: str) -> str {
+    let bars: str = ""
+    let x: u64 = 20
+    for h in [38u64, 64, 52, 90, 74, 110, 128] { bars.push("<rect x='${x}' y='${150 - h}' width='52' height='${h}' rx='6' fill='#6D4DB0'/>"); x += 74 }
+    let art = "<svg xmlns='http://www.w3.org/2000/svg' width='560' height='170'><rect width='560' height='170' rx='10' fill='#F3E9D2'/>${bars}</svg>"
+    "<table width=\"100%\" bgcolor=\"#f4f1ea\" cellpadding=\"24\"><tr><td align=\"center\"><table width=\"600\" bgcolor=\"#ffffff\" cellpadding=\"20\"><tr><td><p style=\"color:#b0563b;font-weight:bold;letter-spacing:1px\">${from}</p><h1 style=\"margin:0 0 12px\">${title}</h1><img width=\"560\" src=\"data:image/svg+xml;base64,${std.enc.base64_str(std.bytes.of_str(art), .Standard)}\"><p>${LINES[0]} ${LINES[4]}</p><p>${LINES[2]}</p><p><a href=\"https://example.com/read\" style=\"background:#6D4DB0;color:#ffffff;padding:12px 22px;border-radius:6px;text-decoration:none\">Read the rest</a></p></td></tr></table></td></tr></table>"
 }

@@ -4,7 +4,7 @@ namespace bloodhuman
 
 const AUTH: str = "https://accounts.google.com/o/oauth2/v2/auth"
 const TOKEN: str = "https://oauth2.googleapis.com/token"
-const SCOPE: str = "https://www.googleapis.com/auth/gmail.modify"
+const SCOPE: str = "https://www.googleapis.com/auth/gmail.modify https://www.googleapis.com/auth/calendar.events https://www.googleapis.com/auth/calendar.calendarlist.readonly"
 
 struct Client { client_id: str = "", client_secret: str = "" }
 struct TokenAnswer { access_token: str, refresh_token: str, expires_in: u64, error: str }
@@ -20,9 +20,14 @@ pub struct Session {
 
 pub fn home() -> str needs { std.sys.Env } { "${std.sys.Env.var("HOME") ?? "."}/.bloodhuman" }
 
+/// The second account keeps its mail in a folder inside the first one's.
+pub fn first_home(dir: str) -> str { if dir.ends_with("/2") { dir[0..dir.len - 2].clone() } else { dir.clone() } }
+/// The name an account's sign-in has in the Keychain.
+fn holder(dir: str) -> str { if dir.ends_with("/2") { "bloodhuman2" } else { "bloodhuman" } }
+
 /// The Google "Desktop app" client the user made. See the README.
 pub fn read_client(dir: str) -> Option<Client> needs { std.sys.Fs } {
-    let text: Option<str> = try std.sys.Fs.read_text("${dir}/client.json")
+    let text: Option<str> = try std.sys.Fs.read_text("${first_home(dir)}/client.json")
     let file = text?
     let own = field(file, "installed")
     let c = Client { client_id: word(own, "client_id"), client_secret: word(own, "client_secret") }
@@ -31,16 +36,16 @@ pub fn read_client(dir: str) -> Option<Client> needs { std.sys.Fs } {
 
 const KEYCHAIN: str = "/usr/bin/security"
 
-pub fn read_refresh() -> str needs { std.sys.Process } {
-    let .Some(out) = run_tool(KEYCHAIN, ["find-generic-password", "-a", "bloodhuman", "-s", "bloodhuman-gmail", "-w"], "") else { return "" }
+pub fn read_refresh(dir: str) -> str needs { std.sys.Process } {
+    let .Some(out) = run_tool(KEYCHAIN, ["find-generic-password", "-a", holder(dir), "-s", "bloodhuman-gmail", "-w"], "") else { return "" }
     if out.status is .Code(0u8) { out.stdout.trim().clone() } else { "" }
 }
 
 /// `security -i` reads its command from stdin, so the token never shows in the process list.
-fn save_refresh(token: str) -> bool needs { std.sys.Process } {
+fn save_refresh(token: str, dir: str) -> bool needs { std.sys.Process } {
     if token.len == 0 { return false }
     for b in std.bytes.of_str(token) { if b <= 32u8 || b >= 127u8 || b == '"' || b == '\\' || b == '\'' { return false } }
-    let .Some(out) = run_tool(KEYCHAIN, ["-i"], "add-generic-password -U -a bloodhuman -s bloodhuman-gmail -w \"${token}\"\n") else { return false }
+    let .Some(out) = run_tool(KEYCHAIN, ["-i"], "add-generic-password -U -a ${holder(dir)} -s bloodhuman-gmail -w \"${token}\"\n") else { return false }
     out.status is .Code(0u8)
 }
 
@@ -95,7 +100,7 @@ fn secret_word(n: u64) -> Option<str> needs { std.sys.Random } {
 }
 
 /// Open Google's page and wait up to five minutes for its answer on a local address.
-pub fn sign_in(client: Client) -> Result<Session, Fault>
+pub fn sign_in(client: Client, dir: str) -> Result<Session, Fault>
     needs { Wire, std.sys.Clock, std.sys.Net, std.sys.Process, std.sys.Random } {
     let bad = Fault.Refused { why: "this Mac could not open a local address for the answer" }
     let .Some(verifier) = secret_word(48) else { return .Err(bad) }
@@ -116,7 +121,7 @@ pub fn sign_in(client: Client) -> Result<Session, Fault>
     push_field(mut query, "code_challenge_method", "S256")
     push_field(mut query, "state", state)
     push_field(mut query, "access_type", "offline")
-    push_field(mut query, "prompt", "consent")
+    push_field(mut query, "prompt", "select_account consent")
     if run_tool("/usr/bin/open", ["${AUTH}?${query}"], "") is .None { return .Err(.Refused { why: "the browser did not open" }) }
     let .Some(code) = wait_code(listener, state) else { return .Err(.SignIn) }
     let form: str = ""
@@ -129,7 +134,7 @@ pub fn sign_in(client: Client) -> Result<Session, Fault>
     match ask_token(form) {
         .Err(f) => .Err(f)
         .Ok(a) => {
-            if !save_refresh(a.refresh_token) { return .Err(.Refused { why: "the Keychain did not save the sign-in" }) }
+            if !save_refresh(a.refresh_token, dir) { return .Err(.Refused { why: "the Keychain did not save the sign-in" }) }
             .Ok(Session { client: client.clone(), refresh: a.refresh_token.clone(), access: a.access_token.clone(), until: std.sys.Clock.now() + 1_800_000_000_000 })
         }
     }
@@ -159,6 +164,18 @@ fn wait_code(listener: std.os.Fd, state: str) -> Option<str> needs { std.sys.Clo
     .None
 }
 
+/// `%40` is `@`.
+pub fn unescape_link(t: str) -> str {
+    let b = std.bytes.of_str(t)
+    let raw: Vec<u8> = []
+    let i: u64 = 0
+    while i < b.len() {
+        let n = if b[i] == '%' { hex(b, i + 1, 2) } else { std.u32.MAX }
+        if n < 256u32 { raw.push(n.to_u8()); i += 3 } else { raw.push(b[i]); i += 1 }
+    }
+    std.text.from_utf8_lossy(raw)
+}
+
 /// The `code` in `GET /?state=..&code=.. HTTP/1.1`. Empty when the user said no, `.None` when the
 /// request is not Google's answer to us.
 fn read_answer(request: str, state: str) -> Option<str> {
@@ -170,13 +187,7 @@ fn read_answer(request: str, state: str) -> Option<str> {
     for pair in std.text.split(query, "&") {
         let .Some(eq) = seek(pair, "=") else { continue }
         let b = std.bytes.of_str(pair)
-        let raw: Vec<u8> = []
-        let i = eq + 1
-        while i < b.len() {
-            let n = if b[i] == '%' { hex(b, i + 1, 2) } else { std.u32.MAX }
-            if n < 256u32 { raw.push(n.to_u8()); i += 3 } else { raw.push(b[i]); i += 1 }
-        }
-        let value = std.text.from_utf8_lossy(raw)
+        let value = unescape_link(pair[eq + 1..pair.len])
         match pair[0..eq] { "state" => ours = value == state, "code" => code = move value, _ => {} }
     }
     if ours { .Some(move code) } else { .None }

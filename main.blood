@@ -1,100 +1,177 @@
 /// BloodHuman: Gmail at the speed of the keyboard, in one small Blood program.
 namespace bloodhuman
 
-const USAGE: str = "BloodHuman, a tiny Gmail client.\n\n  bloodhuman          open your mail\n  bloodhuman --demo   open a made-up mailbox, with no account and no network\n  bloodhuman --keys K the same mailbox, pressing the keys in K; ^ holds Command for the next one\n  bloodhuman --time   the same mailbox, pressing its own keys and timing each one\n"
+const USAGE: str = "BloodHuman, a tiny Gmail client.\n\n  bloodhuman          open your mail\n  bloodhuman --demo   open a made-up mailbox, with no account and no network\n  bloodhuman --keys K the same mailbox, pressing the keys in K; ^ holds Command for the next one\n  bloodhuman --demo --dark   the same in the dark (or --light)\n  bloodhuman --time   the same mailbox, pressing its own keys and timing each one\n"
 
 pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks, Cocoa, Mac, Wire.Curl } {
         let demo = false
         let time = false
+        let look = Theme.Auto
         let keys: Option<str> = .None
         for a in std.os.args() {
             if keys is .Some("") { keys = .Some(a.clone()); continue }
             if a == "--keys" { demo = true; keys = .Some("") }
             if a == "--demo" { demo = true }
+            if a == "--dark" { look = .Dark }
+            if a == "--light" { look = .Light }
             if a == "--time" { demo = true; time = true }
             if a == "--help" { let _ = try std.sys.Stdio.write_out(USAGE); return 0u8 }
         }
         let born = std.sys.Clock.now()
         let s = State {}
+        let o = State { second: true }
         s.set_time()
-        if demo { s.fill_demo(200); s.linked = true; s.prefetch() } else { s.open_cache() }
+        s.set_shifts()
+        if demo { s.fill_demo(200); s.fill_week(); s.linked = true; s.prefetch() } else {
+            let dir = home()
+            s.open_cache(dir)
+            o.pair = o.open_cache("${dir}/2")
+            s.pair = o.pair
+            s.open_prefs(dir)
+            o.open_prefs("${dir}/2")
+        }
+        if demo { s.prefs.theme = look; s.prefs.signature = "<b>Ada Example</b><br>Orchard Works" }
+        o.shifts = s.shifts.clone()
         let pool = Cocoa.pool_push()
         let d = Desk.open(s.w, s.h)
         Cocoa.pool_pop(move pool)
         if time { return time_keys(mut d, mut s, born) }
-        run(mut d, mut s, demo, keys ?? "")
+        live(mut d, mut s, mut o, demo, keys ?? "")
     }
 }
 
 fn State.set_time(mut s: State) needs { std.sys.Clock } {
     let t = std.sys.Clock.wall()
     s.now = (t.ns / 1_000_000_000).to_u32()
-    s.zone = std.sys.Clock.zone_offset(t) ?? 0
+    s.zone = zone_of(t)
+}
+fn zone_of(t: std.time.Timestamp) -> i64 needs { std.sys.Clock } { std.sys.Clock.zone_offset(t) ?? 0 }
+
+/// Find when the clocks change, from three years back to two years ahead.
+fn State.set_shifts(mut s: State) needs { std.sys.Clock } {
+    let month: i64 = 30 * 86400
+    let at = s.now.to_i64() - 36 * month
+    let was = zone_of(std.time.Timestamp { ns: at * 1_000_000_000 })
+    s.shifts = [(0u32, was)]
+    for _ in 0..60 {
+        let to = at + month
+        let is = zone_of(std.time.Timestamp { ns: to * 1_000_000_000 })
+        if is != was {
+            let (lo, hi) = (at, to)
+            while hi - lo > 60 { let mid = (lo + hi) / 2; if zone_of(std.time.Timestamp { ns: mid * 1_000_000_000 }) == was { lo = mid } else { hi = mid } }
+            s.shifts.push(((hi / 60 * 60).to_u32(), is))
+        }
+        was = is
+        at = to
+    }
 }
 
-fn State.open_cache(mut s: State) needs { std.sys.Env, std.sys.Fs } {
-    let raw: Option<Vec<u8>> = try std.sys.Fs.read("${home()}/mail")
+/// False when nothing was ever saved in `dir`.
+fn State.open_cache(mut s: State, dir: str) -> bool needs { std.sys.Fs } {
+    let raw: Option<Vec<u8>> = try std.sys.Fs.read("${dir}/mail")
+    let found = raw is .Some(_)
     if raw is .Some(data) {
         if Store.load(data) is .Some(got) { let (store, pending) = move got; s.store = move store; s.pending = move pending }
     }
     s.relist(0)
+    found
+}
+
+fn State.open_prefs(mut s: State, dir: str) needs { std.sys.Fs } {
+    let raw: Option<str> = try std.sys.Fs.read_text("${dir}/settings")
+    if raw is .Some(t) { s.prefs = parse_prefs(t) }
+}
+fn State.save_prefs(mut s: State, dir: str) needs { std.sys.Fs } {
+    let _ = try std.sys.Fs.create_dir_mode(dir, 0o700u32)
+    let t = s.prefs.text()
+    write_own("${dir}/settings", std.bytes.of_str(t))
+    s.new_prefs = false
 }
 
 /// Only the owner may read the cache: it holds mail. The folder may be older than BloodHuman and open to
 /// others, so the file is closed to them too. It is written whole and then put in place.
-fn State.save_cache(mut s: State) needs { std.sys.Env, std.sys.Fs } {
-    let dir = home()
+fn State.save_cache(mut s: State, dir: str) needs { std.sys.Fs } {
     let _ = try std.sys.Fs.create_dir_mode(dir, 0o700u32)
     let ops = s.pending.clone()
     let data = s.store.save(ops)
-    let _ = try {
-        let f = std.sys.Fs.open_mode_os(std.path.OsPath.from_str("${dir}/mail.new"), .ReadWriteCreateTrunc, 0o600u32)?
-        defer std.sys.Fs.close_quiet(move f)
-        std.sys.Fs.write_all(f, data)?
-        std.sys.Fs.sync(f, .Stable)?
-        std.sys.Fs.rename("${dir}/mail.new", "${dir}/mail")?
-    }
+    write_own("${dir}/mail", data)
     s.save = false
 }
 
-/// Run until the window closes, with the two workers beside it.
-fn run(mut d: Desk, mut s: State, demo: bool, keys: str) -> u8
+/// Write a file whole, for the owner only, and then put it in place.
+fn write_own(path: str, data: [u8]) needs { std.sys.Fs } {
+    let _ = try {
+        let f = std.sys.Fs.open_mode_os(std.path.OsPath.from_str("${path}.new"), .ReadWriteCreateTrunc, 0o600u32)?
+        defer std.sys.Fs.close_quiet(move f)
+        std.sys.Fs.write_all(f, data)?
+        std.sys.Fs.sync(f, .Stable)?
+        std.sys.Fs.rename("${path}.new", path)?
+    }
+}
+
+/// Run until the window closes, with two workers beside it for each account.
+fn live(mut d: Desk, mut s: State, mut o: State, demo: bool, keys: str) -> u8
     needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.tasks.Tasks, Cocoa, Mac, Wire } {
     let inbox: std.sync.Channel<Job> = std.sync.Channel.unbounded()
     let person: std.sync.Channel<Job> = std.sync.Channel.unbounded()
     let news: std.sync.Channel<News> = std.sync.Channel.unbounded()
+    let inbox2: std.sync.Channel<Job> = std.sync.Channel.unbounded()
+    let person2: std.sync.Channel<Job> = std.sync.Channel.unbounded()
+    let news2: std.sync.Channel<News> = std.sync.Channel.unbounded()
     defer std.sync.Channel.release(move inbox)
     defer std.sync.Channel.release(move person)
     defer std.sync.Channel.release(move news)
-    if demo { turns(mut d, mut s, true, keys, inbox, person, news); return 0u8 }
-    s.refresh()
+    defer std.sync.Channel.release(move inbox2)
+    defer std.sync.Channel.release(move person2)
+    defer std.sync.Channel.release(move news2)
     let dir = home()
+    if demo { turns(mut d, mut s, mut o, true, keys, inbox, person, news, inbox2, person2, news2, dir); return 0u8 }
+    s.refresh()
+    if o.pair { o.refresh() }
+    let dir2 = "${dir}/2"
+    let (splits, splits2) = (s.prefs.splits.clone(), o.prefs.splits.clone())
     provide { Bell.Mac } {
         scope {
-            let a = fork { keep_inbox(Session {}, inbox, news, dir) }
-            let b = fork { answer_person(Session {}, person, news, dir) }
-            turns(mut d, mut s, false, "", inbox, person, news)
+            let a = fork { keep_inbox(Session {}, inbox, news, dir, splits) }
+            let b = fork { answer_person(Session {}, person, news, dir, splits) }
+            let c = fork { keep_inbox(Session {}, inbox2, news2, dir2, splits2) }
+            let e = fork { answer_person(Session {}, person2, news2, dir2, splits2) }
+            turns(mut d, mut s, mut o, false, "", inbox, person, news, inbox2, person2, news2, dir)
             // The workers may be waiting on the network. Everything is saved, so do not wait for them.
             std.sys.Process.exit(0u8)
             std.tasks.Task.cancel(move a)
             std.tasks.Task.cancel(move b)
+            std.tasks.Task.cancel(move c)
+            std.tasks.Task.cancel(move e)
         }
     }
     0u8
 }
 
-fn turns(mut d: Desk, mut s: State, demo: bool, keys: str, inbox: std.sync.Channel<Job>, person: std.sync.Channel<Job>, news: std.sync.Channel<News>)
-    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, Cocoa, Mac } {
+fn State.hand_out(mut s: State, inbox: std.sync.Channel<Job>, person: std.sync.Channel<Job>) {
+    for j in std.mem.take(mut s.inbox_jobs) { let _ = inbox.send(j.clone()) }
+    for j in std.mem.take(mut s.person_jobs) { let _ = person.send(j.clone()) }
+}
+fn State.dir(s: State, dir: str) -> str { if s.second { "${dir}/2" } else { dir.clone() } }
+
+/// `s` is the account on screen and `o` the other one.
+fn turns(mut d: Desk, mut s: State, mut o: State, demo: bool, keys: str, inbox: std.sync.Channel<Job>, person: std.sync.Channel<Job>, news: std.sync.Channel<News>
+    inbox2: std.sync.Channel<Job>, person2: std.sync.Channel<Job>, news2: std.sync.Channel<News>, dir: str)
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Process, Cocoa, Mac } {
     let saved = s.now
     let loaded = false
     let changed = true
     let at: u64 = 0
+    // When the mouse got to where it is.
+    let since: u64 = 0
     while !s.quit {
         let pool = Cocoa.pool_push()
+        if d.follow_theme(mut s) { changed = true }
         if changed { d.show(mut s) }
         // Only a countdown needs a clock. The rest of the time nothing runs until something happens.
-        let lively = s.toast.len > 0 || s.outbox is .Some(_)
+        let lively = s.toast.len > 0 || s.outbox is .Some(_) || o.outbox is .Some(_) || s.hint is .Some(_)
+        let (was, resting) = (s.hover, s.hover is .Some(_) && !s.tip && s.panel is .None | .Menu)
         if at < keys.len {
             let cmd = keys[at..keys.len].starts_with("^")
             if cmd { at += 1 }
@@ -103,26 +180,59 @@ fn turns(mut d: Desk, mut s: State, demo: bool, keys: str, inbox: std.sync.Chann
             at = end
             let _ = d.turn(mut s, 0.05)
             changed = d.turn(mut s, 0.1) || true
-        } else { changed = d.turn(mut s, if lively { 0.5 } else { 30.0 }) }
+        } else { changed = d.turn(mut s, if d.waiting() { 0.03 } else if resting { 0.15 } else if lively { 0.5 } else { 30.0 }) }
+        if s.hover != was { since = std.sys.Clock.now() } else if resting && std.sys.Clock.now() > since + 450_000_000 { on(mut s, .Rest); changed = true }
+        if d.listen(mut s) { changed = true }
         s.set_time()
         on(mut s, .Tick)
         if lively { changed = true }
-        while true {
-            let next = news.try_recv()
-            let .Ok(n) = move next else { break }
-            s.hear(move n)
+        if o.pair {
+            o.now = s.now
+            o.zone = s.zone
+            on(mut o, .Tick)
+        }
+        for second in [false, true] {
+            while true {
+                let next = if second { news2.try_recv() } else { news.try_recv() }
+                let .Ok(n) = move next else { break }
+                if second == s.second { s.hear(move n) } else { s.hear_mate(mut o, move n) }
+                changed = true
+            }
+        }
+        if s.swap {
+            if demo && o.store.rows.len() == 0 { o.now = s.now; o.zone = s.zone; o.fill_demo(40); o.me = "me@home.example"; o.linked = true; o.pair = true; s.pair = true }
+            s.swap_with(mut o)
             changed = true
         }
         if demo && (s.person_jobs.len() > 0 || s.inbox_jobs.len() > 0) { s.answer_demo(); changed = true }
-        for j in std.mem.take(mut s.inbox_jobs) { let _ = inbox.send(j.clone()) }
-        for j in std.mem.take(mut s.person_jobs) { let _ = person.send(j.clone()) }
+        if demo { o.answer_demo() }
+        if s.second { s.hand_out(inbox2, person2); o.hand_out(inbox, person) } else { s.hand_out(inbox, person); o.hand_out(inbox2, person2) }
         if s.then is .Some(a) && s.letters() is .Some(_) { on(mut s, .Do(a)); changed = true }
-        if s.visit.len > 0 { let _ = run_tool("/usr/bin/open", [s.visit.clone()], ""); s.visit = "" }
-        if !demo && s.save && (s.quit || s.now > saved + 5u32) { s.save_cache(); saved = s.now }
+        if s.pick_files { s.pick_files = false; d.choose(mut s); changed = true }
+        if s.visit.len > 0 { let _ = run_tool("/usr/bin/open", if harmless(s.visit) { [s.visit.clone()] } else { ["-R", s.visit.clone()] }, ""); s.visit = "" }
+        // Another account's mail may still be on its way when this one is ready to close.
+        if s.quit && o.pair && !s.mate_quits(mut o) { changed = true } else if o.quit { s.quit = true }
+        if !demo {
+            if s.new_prefs { s.save_prefs(s.dir(dir)) }
+            if o.new_prefs { o.save_prefs(o.dir(dir)) }
+        }
+        if !demo && (s.save || o.save) && (s.quit || s.now > saved + 5u32) {
+            if s.save { s.save_cache(s.dir(dir)) }
+            if o.save { o.save_cache(o.dir(dir)) }
+            saved = s.now
+        }
         // Starting up and reading the mailbox leave freed memory behind. Give it back, once.
         if !loaded && !s.busy { let _ = Mac.relief(.None, 0); loaded = true }
         Cocoa.pool_pop(move pool)
     }
+}
+
+/// A web page, or a file that cannot run anything. The others are only shown in Finder.
+fn harmless(what: str) -> bool {
+    if what.starts_with("https://") || what.starts_with("http://") { return true }
+    let name = small(what)
+    for end in [".pdf", ".png", ".jpg", ".jpeg", ".gif", ".heic", ".txt", ".csv", ".docx", ".xlsx", ".pptx"] { if name.ends_with(end) { return true } }
+    false
 }
 
 /// Press keys and time each one from the key to the finished picture.

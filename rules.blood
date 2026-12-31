@@ -1,45 +1,151 @@
-/// Which split a thread belongs to. Plain rules over the headers and Gmail's own labels.
+/// The tabs over the list: each has a name and a rule, and a thread goes to the first one it fits.
+/// What fits none is in Important. Plain rules over the headers and Gmail's own labels, no model.
 namespace bloodhuman
 
-/// What the rules look at: Gmail's labels and the headers of the newest message.
+/// One tab after Important, with a rule such as `from:github.com, from:linear.app`.
+@derive(Eq) pub struct Split { name: str, rule: str }
+/// What a tab is known by: 0 is Important, and `n` is the tab that comes `n`th after it.
+pub const IMPORTANT: u8 = 0u8
+pub const MOST_SPLITS: u64 = 8
+
+/// The tabs someone starts with.
+pub fn first_splits() -> Vec<Split> { [Split { name: "News", rule: "is:news" }, Split { name: "Other", rule: "is:other" }] }
+
+/// What the rules look at: the headers of the message the list shows, and Gmail's labels.
 pub struct Facts {
+    name: str = ""
     email: str = ""
     subject: str = ""
-    important: bool = false
-    promo: bool = false
-    social: bool = false
-    updates: bool = false
-    list: bool = false
+    to: str = ""
+    /// The names of the person's own labels on it, one on a line, with a line break on both ends.
+    labels: str = ""
+    news: bool = false
+    other: bool = false
 }
 
-/// One line of `~/.bloodhuman/splits`, such as `important @acme.com` or `other notifications@github.com`.
-pub struct Rule { split: Split, pattern: str }
-
-pub fn parse_rules(text: str) -> Vec<Rule> {
-    let out: Vec<Rule> = []
-    for raw in std.text.split(text, "\n") {
-        let line = small(raw.trim())
-        let .Some(sp) = seek(line, " ") else { continue }
-        let split = match line[0..sp] { "important" => Split.Important, "newsletters" => Split.Newsletters, "other" => Split.Other, _ => continue }
-        let pattern = line[sp..line.len].trim().clone()
-        if pattern.len > 0 { out.push(Rule { split, pattern }) }
-    }
-    out
-}
+/// What Gmail says about a message.
+pub struct Signs { important: bool = false, promo: bool = false, social: bool = false, updates: bool = false, list: bool = false }
 
 const ROBOTS: [str; 9] = ["noreply", "no-reply", "donotreply", "do-not-reply", "notification", "mailer-daemon", "alerts@", "receipts@", "billing@"]
 
-pub fn sort_split(f: Facts, rules: Vec<Rule>) -> Split {
-    let email = small(f.email)
-    for r in rules {
-        let hit = if r.pattern.contains("@") && !r.pattern.starts_with("@") { email == r.pattern } else { email.ends_with(r.pattern) }
-        if hit { return r.split }
-    }
-    if f.promo || (f.list && !f.important && !f.social) { return .Newsletters }
-    if f.social || f.updates { return .Other }
-    if f.important { return .Important }
-    for r in ROBOTS { if email.contains(r) { return .Other } }
-    .Important
+/// Whether a mail is a newsletter, and whether it is a notice from a machine.
+pub fn mail_kind(email: str, g: Signs) -> (bool, bool) {
+    if g.promo || (g.list && !g.important && !g.social) { return (true, false) }
+    if g.social || g.updates { return (false, true) }
+    if g.important { return (false, false) }
+    let e = small(email)
+    for r in ROBOTS { if e.contains(r) { return (false, true) } }
+    (false, false)
 }
 
-pub fn read_rules(dir: str) -> Vec<Rule> needs { std.sys.Fs } { parse_rules(std.sys.Fs.read_text("${dir}/splits") ?? "") }
+/// The rule in its parts: a comma or `or` means either, a space means both, and quotes keep words together.
+fn rule_parts(rule: str) -> Vec<Vec<str>> {
+    let out: Vec<Vec<str>> = []
+    let all: Vec<str> = []
+    let word: str = ""
+    let quoted = false
+    let low = small("${rule},")
+    for c in low.chars() {
+        if c == '"' { quoted = !quoted; continue }
+        if !quoted && (c == ' ' || c == ',') {
+            let w = std.mem.take(mut word)
+            let ends = c == ',' || w == "or"
+            if w.len > 0 && w != "or" && w != "and" { all.push(w) }
+            if ends && all.len() > 0 { out.push(std.mem.take(mut all)) }
+        } else { word.push_char(c) }
+    }
+    if word.len > 0 { all.push(word.trim_matches(",").clone()) }
+    if all.len() > 0 { out.push(move all) }
+    out
+}
+
+fn fits_word(w: str, f: Facts) -> bool {
+    let .Some(at) = seek(w, ":") else { return has_text(f.name, w) || has_text(f.email, w) || has_text(f.subject, w) }
+    let what = w[at + 1..w.len].clone()
+    if what.len == 0 { return false }
+    match w[0..at] {
+        // `@acme.com` is that domain and no other that ends alike.
+        "from" => if what.starts_with("@") { small(f.email).ends_with(what) } else { has_text(f.name, what) || has_text(f.email, what) }
+        "to" => has_text(f.to, what)
+        "subject" => has_text(f.subject, what)
+        "label" => small(with_dashes(f.labels)).contains("\n${with_dashes(what)}\n")
+        "is" => what == "news" && f.news || what == "other" && f.other
+        _ => false
+    }
+}
+fn has_text(hay: str, needle: str) -> bool { holds(std.bytes.of_str(hay), std.bytes.of_str(needle)) }
+
+pub fn fits(rule: str, f: Facts) -> bool {
+    for all in rule_parts(rule) {
+        let good = true
+        for w in all { if !fits_word(w, f) { good = false; break } }
+        if good { return true }
+    }
+    false
+}
+
+/// The tab for a mail.
+pub fn sort_mail(f: Facts, splits: Vec<Split>) -> u8 {
+    for i in 0..splits.len() { if fits(splits[i].rule, f) { return (i + 1).to_u8() } }
+    IMPORTANT
+}
+
+/// Why a rule cannot work, in words. Empty when it can.
+pub fn rule_trouble(rule: str) -> str {
+    let parts = rule_parts(rule)
+    if parts.len() == 0 { return "Say which mail goes here, such as from:acme.com" }
+    for all in parts { for w in all {
+        let .Some(at) = seek(w, ":") else { continue }
+        if !(w[0..at] is "from" | "to" | "subject" | "label" | "is") { return "\"${w[0..at]}:\" is not known. Use from: to: subject: or label:" }
+        if at + 1 == w.len { return "Something is missing after \"${w}\"" }
+        if w[0..at] == "is" && !(w[at + 1..w.len] is "news" | "other") { return "After is: only news and other work" }
+    } }
+    ""
+}
+/// Whether a rule needs what is only known when the mail is fetched.
+pub fn needs_fetch(splits: Vec<Split>) -> bool { for p in splits { let r = small(p.rule); if r.contains("to:") || r.contains("label:") { return true } }; false }
+
+// What the person chose.
+
+@derive(Copy, Eq, Show) pub enum Theme { Auto, Light, Dark }
+
+@derive(Eq) pub struct Prefs {
+    theme: Theme = .Auto
+    /// Load the pictures in mail.
+    pictures: bool = true
+    /// Put Gmail's signature under new mail.
+    sign: bool = true
+    splits: Vec<Split> = first_splits()
+    /// The signature itself, as Gmail has it: HTML.
+    signature: str = ""
+}
+
+pub fn Prefs.text(p: Prefs) -> str {
+    let out = "theme ${match p.theme { .Auto => "auto", .Light => "light", .Dark => "dark" }}\npictures ${if p.pictures { "on" } else { "off" }}\nsign ${if p.sign { "on" } else { "off" }}\n"
+    for s in p.splits { out.push("tab ${s.name}\t${s.rule}\n") }
+    out.push("signature ${std.enc.base64_str(std.bytes.of_str(p.signature), .Standard)}\n")
+    out
+}
+
+pub fn parse_prefs(t: str) -> Prefs {
+    let p = Prefs { splits: [] }
+    for raw in std.text.split(t, "\n") {
+        let .Some(sp) = seek(raw, " ") else { continue }
+        let v = raw[sp + 1..raw.len].trim().clone()
+        match raw[0..sp] {
+            "theme" => p.theme = match v { "light" => .Light, "dark" => .Dark, _ => .Auto }
+            "pictures" => p.pictures = v != "off"
+            "sign" => p.sign = v != "off"
+            "tab" => if seek(v, "\t") is .Some(tab) { if p.splits.len() < MOST_SPLITS { p.splits.push(Split { name: v[0..tab].clone(), rule: v[tab + 1..v.len].clone() }) } }
+            "signature" => {
+                let raw_bytes: Option<Vec<u8>> = try std.enc.base64_decode_vec_with(std.bytes.of_str(v), .Standard, .Lenient)
+                if raw_bytes is .Some(b) { p.signature = std.text.from_utf8_lossy(b) }
+            }
+            _ => {}
+        }
+    }
+    p
+}
+
+/// What the worker sorts by: the tabs, and the names behind Gmail's label ids.
+pub struct Rules { splits: Vec<Split> = [], names: Vec<(str, str)> = [] }

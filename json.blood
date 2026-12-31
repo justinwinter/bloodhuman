@@ -70,9 +70,9 @@ fn items(t: str) -> Vec<Span> {
 }
 
 /// The text of `key` in `t`: a string without its quotes and escapes, or a number as written.
-pub fn word(t: str, key: str) -> str { plain(field(t, key)) }
+pub fn word(t: str, key: str) -> str { unquote(field(t, key)) }
 
-fn plain(v: str) -> str {
+fn unquote(v: str) -> str {
     let out: str = ""
     let b = std.bytes.of_str(v)
     if b.len() < 2 || b[0] != '"' { if v != "null" { out.push(v) }; return out }

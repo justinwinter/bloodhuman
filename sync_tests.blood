@@ -54,7 +54,7 @@ test "changes go first, then the inbox, and only what changed is fetched" {
         let _ = jobs.send(.Change { op: Op { id: 0x2b, kind: .Read } })
         provide { std.tasks.PoolTasks } {
             scope {
-                let t = fork { keep_inbox(Session { refresh: "r" }, jobs, news, "/nowhere") }
+                let t = fork { keep_inbox(Session { refresh: "r" }, jobs, news, "/nowhere", first_splits()) }
                 for _ in 0..400 { if news.len() >= 6 { break }; let _ = try std.tasks.sleep(std.time.millis(5)) }
                 std.sync.Channel.close(jobs)
                 std.tasks.Task.join_ok(move t)
@@ -72,7 +72,7 @@ test "a lost answer while sending is reported as unsure, never sent twice" {
         defer std.sync.Channel.release(move jobs)
         let _ = jobs.send(.Send { mail: Outgoing { to: "a@b.co", body: "x" } })
         std.sync.Channel.close(jobs)
-        answer_person(Session { refresh: "r" }, jobs, news, "/nowhere")
+        answer_person(Session { refresh: "r" }, jobs, news, "/nowhere", first_splits())
         assert names(news) == "notsent a@b.co true\n"
     }
 }

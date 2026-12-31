@@ -1,5 +1,6 @@
-/// The Mac, called straight from Blood: one window, native text fields, and text set by Core Text into
-/// a gray surface, which takes a quarter of the memory a colour one would. There is no other language here.
+/// The Mac, called straight from Blood: one window made of small tiles, native text fields, and text set by
+/// Core Text. A tile without colour is one byte a pixel, and one that did not change is never drawn again.
+/// There is no other language here.
 namespace bloodhuman
 
 /// Any Mac object.
@@ -44,6 +45,7 @@ pub extern service Mac {
     @objc_class("NSFont") fn font_class() -> Obj
     @objc("systemFontOfSize:weight:") fn font(c: Obj, size: f64, weight: f64) -> Obj
     @objc_class("NSColor") fn color_class() -> Obj
+    @objc("monospacedSystemFontOfSize:weight:") fn mono(c: Obj, size: f64, weight: f64) -> Obj
     @objc("colorWithSRGBRed:green:blue:alpha:") fn color(c: Obj, r: f64, g: f64, b: f64, a: f64) -> Obj
     @objc("CGColor") fn cg(c: Obj) -> Obj
     @objc_class("NSMutableParagraphStyle") fn para_class() -> Obj
@@ -88,18 +90,47 @@ pub extern service Mac {
     @objc("contentView") fn content(w: Obj) -> Obj
     @objc("makeFirstResponder:") fn focus(w: Obj, v: Option<Obj>) -> bool
     @objc("firstResponder") fn focused(w: Obj) -> Option<Obj>
+    @objc("setAcceptsMouseMovedEvents:") fn feel_mouse(w: Obj, yes: bool)
+    @objc("standardWindowButton:") fn light(w: Obj, n: u64) -> Option<Obj>
+    @objc("removeFromSuperview") fn unhang(v: Obj)
+    @objc("superview") fn holder(v: Obj) -> Option<Obj>
+    @objc("setFrameOrigin:") fn move_view(v: Obj, move p: Point)
+    // Choosing files
+    @objc_class("NSOpenPanel") fn chooser_class() -> Obj
+    @objc("openPanel") fn chooser(c: Obj) -> Obj
+    @objc("setAllowsMultipleSelection:") fn many(p: Obj, yes: bool)
+    @objc("runModal") fn ask(p: Obj) -> i64
+    @objc("URLs") fn chosen(p: Obj) -> Obj
+    @objc("count") fn count(a: Obj) -> u64
+    @objc("objectAtIndex:") fn item(a: Obj, i: u64) -> Obj
+    @objc("path") fn path(u: Obj) -> Obj
     // Views
     @objc_class("NSView") fn view_class() -> Obj
     @objc("initWithFrame:") fn init_view(o: Obj, move r: Rect) -> Obj
-    @objc("addSubview:positioned:relativeTo:") fn add_below(v: Obj, sub: Obj, where: i64, other: Obj)
     @objc("addSubview:") fn add(v: Obj, sub: Obj)
     @objc("setFrame:") fn frame(v: Obj, move r: Rect)
     @objc("bounds") fn bounds(v: Obj) -> Rect
     @objc("setHidden:") fn set_hidden(v: Obj, yes: bool)
-    @objc("setAlphaValue:") fn alpha(v: Obj, a: f64)
     @objc("setWantsLayer:") fn layered(v: Obj, yes: bool)
     @objc("setAutoresizingMask:") fn stretch(v: Obj, mask: u64)
     @objc("layer") fn layer(v: Obj) -> Obj
+    // Mail with a layout. WebKit is only loaded when the first one is opened.
+    fn load(path: std.ffi.CStr, how: i32) -> Option<Obj> = "dlopen"
+    fn class(name: std.ffi.CStr) -> Option<Obj> = "objc_getClass"
+    @objc("initWithFrame:configuration:") fn init_web(o: Obj, move r: Rect, c: Obj) -> Obj
+    @objc("userContentController") fn scripts(c: Obj) -> Obj
+    @objc("addUserScript:") fn add_script(c: Obj, s: Obj)
+    @objc("initWithSource:injectionTime:forMainFrameOnly:") fn init_script(o: Obj, t: Obj, when: i64, main: bool) -> Obj
+    @objc("defaultWebpagePreferences") fn page_rules(c: Obj) -> Obj
+    @objc("setAllowsContentJavaScript:") fn allow_scripts(p: Obj, yes: bool)
+    @objc("nonPersistentDataStore") fn no_store(c: Obj) -> Obj
+    @objc("setWebsiteDataStore:") fn set_store(c: Obj, s: Obj)
+    @objc("setValue:forKey:") fn set_key(o: Obj, v: Obj, key: Obj)
+    @objc("loadHTMLString:baseURL:") fn open_html(w: Obj, t: Obj, base: Option<Obj>) -> Option<Obj>
+    @objc("title") fn title_of(w: Obj) -> Option<Obj>
+    @objc_class("NSUserDefaults") fn defaults_class() -> Obj
+    @objc("standardUserDefaults") fn defaults(c: Obj) -> Obj
+    @objc("stringForKey:") fn setting(d: Obj, key: Obj) -> Option<Obj>
     // Text fields and the one text view
     @objc_class("NSTextField") fn field_class() -> Obj
     @objc("setBordered:") fn bordered(v: Obj, yes: bool)
@@ -134,17 +165,24 @@ pub extern service Mac {
     @objc("scrollRangeToVisible:") fn reveal(v: Obj, move r: Range)
     @objc("hasMarkedText") fn composing(v: Obj) -> bool
     @objc("respondsToSelector:") fn knows(o: Obj, s: Sel) -> bool
-    @objc("scrollPageDown:") fn page_down(v: Obj, from: Option<Obj>)
-    @objc("scrollPageUp:") fn page_up(v: Obj, from: Option<Obj>)
+    @objc("scrollToPoint:") fn scroll_to(clip: Obj, move p: Point)
+    @objc("layoutManager") fn setter(v: Obj) -> Obj
+    @objc("textContainer") fn column(v: Obj) -> Obj
+    @objc("ensureLayoutForTextContainer:") fn lay_out(m: Obj, c: Obj)
+    @objc("usedRectForTextContainer:") fn used(m: Obj, c: Obj) -> Rect
     // Layers
     @objc_class("CALayer") fn layer_class() -> Obj
-    @objc("setContents:") fn contents(l: Obj, image: Obj)
+    @objc("setContents:") fn contents(l: Obj, image: Option<Obj>)
     @objc("setContentsScale:") fn density(l: Obj, n: f64)
     @objc("setContentsGravity:") fn gravity(l: Obj, name: Obj)
     @objc("setBackgroundColor:") fn fill(l: Obj, c: Obj)
     @objc("setCornerRadius:") fn round(l: Obj, r: f64)
     @objc("setMasksToBounds:") fn clips(l: Obj, yes: bool)
     @objc("addSublayer:") fn add_layer(l: Obj, sub: Obj)
+    @objc("setZPosition:") fn depth(l: Obj, z: f64)
+    @objc("setShadowOpacity:") fn shade(l: Obj, a: f32)
+    @objc("setShadowRadius:") fn blur(l: Obj, r: f64)
+    @objc("setShadowOffset:") fn shift(l: Obj, move p: Point)
     @objc_class("CATransaction") fn change_class() -> Obj
     @objc("begin") fn begin(c: Obj)
     @objc("commit") fn commit(c: Obj)
@@ -152,6 +190,10 @@ pub extern service Mac {
     @objc("setDisableActions:") fn still(c: Obj, yes: bool)
     // Drawing
     fn gray_space() -> Obj = "CGColorSpaceCreateDeviceGray"
+    fn named_space(name: Obj) -> Obj = "CGColorSpaceCreateWithName"
+    fn space_words(s: Obj) -> Obj = "CGColorSpaceCopyPropertyList"
+    fn set_fact(s: Obj, key: Obj, v: Obj) = "IOSurfaceSetValue"
+    fn busy(s: Obj) -> bool = "IOSurfaceIsInUse"
     fn bitmap(data: Option<Obj>, w: u64, h: u64, bits: u64, stride: u64, space: Obj, info: u32) -> Option<Obj> = "CGBitmapContextCreate"
     fn surface(about: Obj) -> Option<Obj> = "IOSurfaceCreate"
     fn lock(s: Obj, how: u32, seed: Option<Obj>) -> i32 = "IOSurfaceLock"
@@ -160,6 +202,18 @@ pub extern service Mac {
     fn stride(s: Obj) -> u64 = "IOSurfaceGetBytesPerRow"
     fn zoom(c: Obj, x: f64, y: f64) = "CGContextScaleCTM"
     fn gray(c: Obj, g: f64, a: f64) = "CGContextSetGrayFillColor"
+    fn ink(c: Obj, r: f64, g: f64, b: f64, a: f64) = "CGContextSetRGBFillColor"
+    fn gray_line(c: Obj, g: f64, a: f64) = "CGContextSetGrayStrokeColor"
+    fn ink_line(c: Obj, r: f64, g: f64, b: f64, a: f64) = "CGContextSetRGBStrokeColor"
+    fn line_width(c: Obj, w: f64) = "CGContextSetLineWidth"
+    fn line_end(c: Obj, how: i32) = "CGContextSetLineCap"
+    fn line_turn(c: Obj, how: i32) = "CGContextSetLineJoin"
+    fn go(c: Obj, x: f64, y: f64) = "CGContextMoveToPoint"
+    fn line_to(c: Obj, x: f64, y: f64) = "CGContextAddLineToPoint"
+    fn curve_to(c: Obj, ax: f64, ay: f64, bx: f64, by: f64, x: f64, y: f64) = "CGContextAddCurveToPoint"
+    fn close(c: Obj) = "CGContextClosePath"
+    fn ring_in(c: Obj, move r: Rect) = "CGContextAddEllipseInRect"
+    fn stroke(c: Obj) = "CGContextStrokePath"
     fn fill_rect(c: Obj, move r: Rect) = "CGContextFillRect"
     fn round_path(move r: Rect, rx: f64, ry: f64, turn: Option<Obj>) -> Obj = "CGPathCreateWithRoundedRect"
     fn add_path(c: Obj, p: Obj) = "CGContextAddPath"
@@ -187,47 +241,65 @@ pub layer Bell.Quiet: Bell { fn ring() {} }
 const NOTE: u64 = 15
 const UTF8: u64 = 4
 
-/// A view that shows a `Scene`, with a pool of small colour layers for its spots.
+/// The layer that shows one tile, with a few small colour layers for its spots.
 struct Canvas {
-    view: Obj
+    id: u64
     layer: Obj
-    /// Two surfaces of `w` by `h` pixels: one on screen, one to draw the next picture on.
-    sheets: Vec<Obj> = []
-    w: u64 = 0
-    h: u64 = 0
-    turn: u64 = 0
+    sheet: Option<Sheet> = .None
+    /// What is drawn on the sheet.
+    items: Vec<Item> = []
+    bg: u32 = 0u32
     spots: Vec<Obj> = []
     shown: u64 = 0
+    /// Part of the picture on screen.
+    live: bool = true
 }
 
-/// A gray surface, one byte a pixel, that the screen reads straight from.
-fn new_sheet(w: u64, h: u64) -> Option<Obj> needs { Mac } {
+/// Pixels that the screen reads straight from: one byte each, or four with colour.
+@derive(Copy) struct Sheet { raw: Obj, w: u64, h: u64, colored: bool }
+
+fn new_sheet(w: u64, h: u64, colored: bool, words: Obj) -> Option<Sheet> needs { Mac } {
     let about = Mac.init(Mac.alloc(Mac.dict_class()))
-    let facts: [(str, u64); 4] = [("IOSurfaceWidth", w), ("IOSurfaceHeight", h), ("IOSurfaceBytesPerElement", 1), ("IOSurfacePixelFormat", 0x4C303038)]
+    let facts: [(str, u64); 4] = [("IOSurfaceWidth", w), ("IOSurfaceHeight", h), ("IOSurfaceBytesPerElement", if colored { 4 } else { 1 }), ("IOSurfacePixelFormat", if colored { 0x42475241 } else { 0x4C303038 })]
     for f in facts { with_ns(f.0) { n => Mac.put(about, Mac.number(Mac.number_class(), f.1.to_i64()), n) } }
     let s = Mac.surface(about)
     Mac.free(about)
-    s
+    // Say which red is meant, so a tile looks like the plain layers beside it.
+    if colored { if s is .Some(raw) { with_ns("IOSurfaceColorSpace") { n => Mac.set_fact(raw, n, words) } } }
+    .Some(Sheet { raw: s?, w, h, colored })
 }
+
+/// A set of tiles, from the back to the front, starting at `depth`.
+struct Wall { depth: f64, tiles: Vec<Canvas> = [] }
 
 pub struct Desk {
     app: Obj
     win: Obj
     root: Obj
     mode: Obj
-    space: Obj
-    more: Obj
-    base: Canvas
-    top: Canvas
-    /// The text fields and the text view, made the first time they are needed.
-    fields: Vec<Obj> = []
-    page: Option<Page> = .None
+    gray: Obj
+    rgb: Obj
+    words: Obj
+    base: Wall = Wall { depth: -2000.0 }
+    over: Wall = Wall { depth: 1000.0 }
+    /// Sheets to draw the next tiles on.
+    spare: Vec<Sheet> = []
+    /// The text fields and the text views, made the first time they are needed.
+    fields: Vec<(Field, Obj)> = []
+    pages: Vec<Page> = []
     looks: Vec<(Look, Obj)>
-    /// What the text view holds: the open thread, or the draft.
-    writes: bool = false
     /// The commands were opened over the draft: the field that had the keyboard, and its caret, to give back after.
     lent: Option<Obj> = .None
     caret: Range = Range { at: 0, len: 0 }
+    /// The colours the window has now.
+    dark: bool = false
+    /// Until when a page may still have something to say, and when one was last on screen.
+    listen_until: u64 = 0
+    web_seen: u64 = 0
+    pages_made: u64 = 0
+    /// The last link that was followed.
+    went: str = ""
+    no_web: bool = false
 }
 
 fn ns(t: str) -> Obj needs { Mac } {
@@ -240,22 +312,7 @@ fn tint(c: u32) -> Obj needs { Mac } {
     Mac.color(Mac.color_class(), part(c >> 16u32), part(c >> 8u32), part(c), 1.0)
 }
 fn part(c: u32) -> f64 { (c & 255u32).to_f64() / 255.0 }
-fn gray_of(g: u8) -> Obj needs { Mac } { let v = g.to_u32(); tint(v << 16u32 | v << 8u32 | v) }
 fn wide(x: f32) -> f64 { x.to_f64() }
-
-/// Hand the canvas out, to be put back after.
-fn Canvas.lend(mut c: Canvas) -> Canvas { let back = Canvas { view: c.view, layer: c.layer }; std.mem.replace(mut c, move back) }
-
-fn new_canvas(root: Obj, scale: f64) -> Canvas needs { Mac } {
-    let view = Mac.init_view(Mac.alloc(Mac.view_class()), Rect { x: 0.0, y: 0.0, w: 10.0, h: 10.0 })
-    Mac.layered(view, true)
-    let layer = Mac.layer(view)
-    with_ns("topLeft") { n => Mac.gravity(layer, n) }
-    Mac.density(layer, scale)
-    Mac.clips(layer, true)
-    Mac.add(root, view)
-    Canvas { view, layer }
-}
 
 pub fn Desk.open(w: f32, h: f32) -> Desk needs { Mac, Cocoa } {
     let app = Cocoa.shared(Cocoa.app_class())
@@ -267,19 +324,15 @@ pub fn Desk.open(w: f32, h: f32) -> Desk needs { Mac, Cocoa } {
     Mac.title_mode(win, 1)
     Mac.clear_bar(win, true)
     Mac.die_on_close(win, false)
-    Mac.min_size(win, Point { x: 640.0, y: 420.0 })
-    with_ns("NSAppearanceNameDarkAqua") { n => Mac.appearance(win, Mac.appearance_named(Mac.appearance_class(), n)) }
-    Mac.back(win, gray_of(BG))
+    Mac.min_size(win, Point { x: 720.0, y: 460.0 })
+    with_ns("NSAppearanceNameAqua") { n => Mac.appearance(win, Mac.appearance_named(Mac.appearance_class(), n)) }
+    Mac.back(win, tint(PAPER))
+    Mac.feel_mouse(win, true)
     let root = Mac.content(win)
     Mac.layered(root, true)
-    let scale = Mac.scale(win)
-    let base = new_canvas(root, scale)
-    let top = new_canvas(root, scale)
-    Mac.set_hidden(top.view, true)
-    let d = Desk { app, win, root, mode: ns("kCFRunLoopDefaultMode"), space: Mac.gray_space(), more: app, base, top, looks: [] }
-    let mark = d.rich([Run { text: "…", look: Look { gray: FAINT, size: 13u8 } }])
-    d.more = Mac.set_line(mark)
-    Mac.free(mark)
+    let rgb = app
+    with_ns("kCGColorSpaceSRGB") { n => rgb = Mac.named_space(n) }
+    let d = Desk { app, win, root, mode: ns("kCFRunLoopDefaultMode"), gray: Mac.gray_space(), rgb, words: Mac.space_words(rgb), looks: [] }
     Mac.center(win)
     Mac.launch(app)
     Mac.show(win, .None)
@@ -287,64 +340,207 @@ pub fn Desk.open(w: f32, h: f32) -> Desk needs { Mac, Cocoa } {
     d
 }
 
-/// The one text view: it shows a thread and takes the text of a mail.
-@derive(Copy) struct Page { scroll: Obj, text: Obj }
+/// A text on the page: a letter, or the draft. The scroll view is only as high as the part on screen.
+@derive(Copy) struct Page {
+    scroll: Obj
+    clip: Obj
+    text: Obj
+    /// Which text it holds: the thread, and the number `State.texts` gives it.
+    thread: u64 = 0
+    part: u64 = 0
+    quotes: bool = false
+    /// Where it was scrolled to last, to notice when the Mac follows the caret.
+    from: f64 = 0.0
+    live: bool = false
+    /// A page of WebKit's, which number it has, whether it has said how high it is, and the last link it told of.
+    web: bool = false
+    n: u64 = 0
+    ready: bool = false
+    /// Tells what it was made from.
+    made: u64 = 0
+    dark: bool = false
+}
 
-fn Desk.need_page(mut d: Desk) -> Page needs { Mac } {
-    if d.page is .Some(p) { return p }
+/// `.None` when WebKit cannot be loaded; the mail is shown as text then.
+fn new_web(root: Obj) -> Option<Page> needs { Mac } {
+    let _ = Mac.load(c"/System/Library/Frameworks/WebKit.framework/WebKit", 1i32)
+    let (setup, view, script, store) = (Mac.class(c"WKWebViewConfiguration")?, Mac.class(c"WKWebView")?, Mac.class(c"WKUserScript")?, Mac.class(c"WKWebsiteDataStore")?)
+    let size = Rect { x: 0.0, y: 0.0, w: 400.0, h: 300.0 }
+    let c = Mac.init(Mac.alloc(setup))
+    // Nothing is kept, and only the script here runs.
+    Mac.set_store(c, Mac.no_store(store))
+    Mac.allow_scripts(Mac.page_rules(c), false)
+    with_ns(PAGE_SCRIPT) { t => let own = Mac.init_script(Mac.alloc(script), t, 1, true); Mac.add_script(Mac.scripts(c), own); Mac.free(own) }
+    let web = Mac.init_web(Mac.alloc(view), size, c)
+    Mac.free(c)
+    with_ns("drawsBackground") { k => Mac.set_key(web, Mac.number(Mac.number_class(), 0), k) }
+    let scroll = Mac.init_view(Mac.alloc(Mac.scroll_class()), size)
+    Mac.draws_back(scroll, false)
+    Mac.document(scroll, web)
+    Mac.add(root, scroll)
+    .Some(Page { scroll, clip: Mac.content(scroll), text: web, web: true })
+}
+
+fn new_page(root: Obj) -> Page needs { Mac } {
     let size = Rect { x: 0.0, y: 0.0, w: 400.0, h: 300.0 }
     let scroll = Mac.init_view(Mac.alloc(Mac.scroll_class()), size)
     Mac.draws_back(scroll, false)
-    Mac.scroller(scroll, true)
-    Mac.shy(scroll, true)
     let text = Mac.init_view(Mac.alloc(Mac.text_class()), size)
     Mac.draws_back(text, false)
     Mac.grows(text, true)
     Mac.stretch(text, 2)
-    Mac.caret(text, tint(BLOOD))
+    Mac.caret(text, tint(INK))
     Mac.quotes(text, false)
     Mac.dashes(text, false)
     Mac.document(scroll, text)
-    // Above the window, below the panels.
-    Mac.add_below(d.root, scroll, -1, d.top.view)
-    let p = Page { scroll, text }
-    d.page = .Some(p)
-    p
+    Mac.add(root, scroll)
+    Page { scroll, clip: Mac.content(scroll), text }
 }
 
-fn Desk.need_fields(mut d: Desk) needs { Mac } {
-    if d.fields.len() > 0 { return }
-    for f in FIELDS {
-        let v = Mac.init_view(Mac.alloc(Mac.field_class()), Rect { x: 0.0, y: 0.0, w: 100.0, h: 20.0 })
-        Mac.bordered(v, false)
-        Mac.draws_back(v, false)
-        Mac.ring(v, 1)
-        Mac.one_line(v, true)
-        Mac.text_color(v, gray_of(INK))
-        let size = match f { .Search => 18.0, .Order => 16.0, _ => 14.0 }
-        Mac.set_font(v, Mac.font(Mac.font_class(), size, 0.0))
-        match f { .Search => with_ns("Search mail") { n => Mac.hint(v, n) }, .Order => with_ns("Type a command") { n => Mac.hint(v, n) }, _ => {} }
-        Mac.set_hidden(v, true)
-        Mac.add(d.root, v)
-        d.fields.push(v)
+/// The page that shows text `k`, filled when what it holds is out of date.
+fn Desk.page(mut d: Desk, mut s: State, k: u64) -> u64 needs { Mac } {
+    let own = if k == WRITE { 0 } else { s.reading }
+    let web = k != WRITE && s.letter(k).html.len > 0 && !d.no_web
+    let at: Option<u64> = .None
+    for i in 0..d.pages.len() { if d.pages[i].part == k && d.pages[i].thread == own && d.pages[i].web == web { at = .Some(i) } }
+    let fresh = at is .None
+    // Only the draft's text view is ever typed in, and it stays the draft's.
+    if fresh && k != WRITE { for i in 0..d.pages.len() { if !d.pages[i].live && d.pages[i].part != WRITE && d.pages[i].web == web { at = .Some(i) } } }
+    if at is .None {
+        if web {
+            let .Some(p) = new_web(d.root) else { d.no_web = true; return d.page(mut s, k) }
+            d.pages.push(p)
+        } else { d.pages.push(new_page(d.root)); Mac.caret(d.pages[d.pages.len() - 1].text, tint(d.shade(INK))) }
     }
-    Mac.then(d.fields[0], d.fields[1])
-    Mac.then(d.fields[1], d.fields[2])
+    let i = at ?? d.pages.len() - 1
+    d.pages[i].live = true
+    if k == WRITE { d.pages[i].part = k; d.pages[i].thread = own; return i }
+    if fresh || s.layout || d.pages[i].quotes != s.quotes || d.pages[i].dark != s.dark {
+        d.pages[i].part = k
+        d.pages[i].thread = own
+        d.pages[i].quotes = s.quotes
+        d.pages[i].dark = s.dark
+        if web {
+            let l = s.letter(k)
+            d.pages_made += 1
+            let page = web_page(l, s, d.pages_made)
+            // The same page again would only flicker.
+            if !fresh && d.pages[i].made == fingerprint(l, s) { return i }
+            d.pages[i].made = fingerprint(l, s)
+            d.pages[i].n = d.pages_made
+            d.pages[i].ready = false
+            let p = d.pages[i]
+            let col = s.column()
+            Mac.frame(p.text, Rect { x: 0.0, y: 0.0, w: wide(col.w), h: 300.0 })
+            with_ns(page) { t => let _ = Mac.open_html(p.text, t, .None) }
+            d.listen_until = std.u64.MAX
+        } else {
+            let p = d.pages[i]
+            d.fill(p, body(s, k), false)
+        }
+    }
+    i
+}
+/// Tells whether a letter would make another page than before.
+fn fingerprint(l: Letter, s: State) -> u64 { let h: u64 = 1469598103934665603; for b in std.bytes.of_str("${l.id} ${l.html.len} ${s.quotes} ${s.dark} ${s.prefs.pictures}") { h = (h ^ b.to_u64()).wrapping_mul(1099511628211) }; h }
+
+/// Something may come from a page soon.
+pub fn Desk.waiting(d: Desk) -> bool { d.listen_until > 0 }
+
+/// Hear what the pages have to say: how high they are, and which link was clicked. True when something changed.
+pub fn Desk.listen(mut d: Desk, mut s: State) -> bool needs { Mac, std.sys.Clock } {
+    let any = false
+    for p in d.pages { if p.web { any = true } }
+    if !any { d.listen_until = 0; return false }
+    let now = std.sys.Clock.now()
+    if d.listen_until == std.u64.MAX { d.listen_until = now + 8_000_000_000 }
+    if d.listen_until > 0 && now > d.listen_until { d.listen_until = 0 }
+    let changed = false
+    let live = false
+    for i in 0..d.pages.len() {
+        let p = d.pages[i]
+        if !p.web || !p.live { continue }
+        live = true
+        let said: str = if Mac.title_of(p.text) is .Some(t) { read_ns(t) } else { "" }
+        match hear_page(said, p.n) {
+            .High(h) => {
+                if !p.ready { d.pages[i].ready = true; changed = true; d.listen_until = now + 3_000_000_000 }
+                if s.height(p.part) != h { on(mut s, .Tall { k: p.part, h }); changed = true }
+            }
+            .Went { at, to } => if d.went != at {
+                d.went = at.clone()
+                if to.starts_with("mailto:") { s.write_to(to[7..to.len].clone()) } else if to.starts_with("https://") || to.starts_with("http://") { s.visit = to }
+                changed = true
+            }
+            .Nothing => {}
+        }
+    }
+    if live { d.web_seen = now } else if now > d.web_seen + 60_000_000_000 {
+        // WebKit is several times the size of everything else here, so it does not stay for nothing.
+        let i: u64 = 0
+        while i < d.pages.len() { if d.pages[i].web { let p = d.pages[i]; Mac.unhang(p.scroll); Mac.free(p.scroll); Mac.free(p.text); let _ = try d.pages.remove(i) } else { i += 1 } }
+    }
+    changed
 }
 
-/// The one-line fields, in the order `Desk.fields` holds them.
-const FIELDS: [Field; 5] = [.To, .Cc, .Subject, .Search, .Order]
+/// Take on the light or dark colours the person or the Mac asks for. True when they changed.
+pub fn Desk.follow_theme(mut d: Desk, mut s: State) -> bool needs { Mac } {
+    let dark = s.prefs.theme == .Dark
+    if s.prefs.theme == .Auto { with_ns("AppleInterfaceStyle") { n => if Mac.setting(Mac.defaults(Mac.defaults_class()), n) is .Some(t) { dark = read_ns(t) == "Dark" } } }
+    s.dark = dark
+    if d.dark == dark { return false }
+    d.dark = dark
+    with_ns(if dark { "NSAppearanceNameDarkAqua" } else { "NSAppearanceNameAqua" }) { n => Mac.appearance(d.win, Mac.appearance_named(Mac.appearance_class(), n)) }
+    Mac.back(d.win, tint(d.shade(PAPER)))
+    for k in d.fields { if k.0 != .Order { Mac.text_color(k.1, tint(d.shade(INK))) } }
+    for p in d.pages { if !p.web { Mac.caret(p.text, tint(d.shade(INK))) } }
+    if s.screen == .Compose && s.panel == .None { d.pull(mut s); s.focus = .Some(.Body) }
+    s.layout = true
+    true
+}
+fn Desk.shade(d: Desk, c: u32) -> u32 { if d.dark { night(c) } else { c } }
+
+/// The one-line field for `f`.
+fn Desk.field(mut d: Desk, f: Field) -> Obj needs { Mac } {
+    for k in d.fields { if k.0 == f { return k.1 } }
+    let v = Mac.init_view(Mac.alloc(Mac.field_class()), Rect { x: 0.0, y: 0.0, w: 100.0, h: 20.0 })
+    Mac.bordered(v, false)
+    Mac.draws_back(v, false)
+    Mac.ring(v, 1)
+    Mac.one_line(v, true)
+    Mac.layered(v, true)
+    Mac.text_color(v, tint(if f == .Order { 0xF2F0EFu32 } else { d.shade(INK) }))
+    let c = Mac.font_class()
+    Mac.set_font(v, match f { .Search | .Title => Mac.font(c, 19.0, 0.0), .Order => Mac.mono(c, 22.0, 0.0), .Subject => Mac.font(c, 14.0, 0.3), _ => Mac.font(c, 14.0, 0.0) })
+    if f == .Order { with_ns("NSAppearanceNameDarkAqua") { n => Mac.appearance(v, Mac.appearance_named(Mac.appearance_class(), n)) } }
+    let hint = match f { .Search => "Search", .Subject => "Subject", .Title => "Event title", .Guests => "Enter name or email", .When => "fri 2pm - 3pm", .Where => "Enter a location or room", .Notes => "Enter agenda or notes", .SplitName => "Name", .SplitRule => "from:github.com, from:linear.app", _ => "" }
+    if hint.len > 0 { with_ns(hint) { n => Mac.hint(v, n) } }
+    Mac.set_hidden(v, true)
+    Mac.add(d.root, v)
+    // These lie on a panel, so they are above it.
+    if f is .Order | .Title | .Guests | .When | .Where | .Notes | .SplitName | .SplitRule { Mac.depth(Mac.layer(v), 3000.0) }
+    // Tab goes on to the field after this one.
+    for i in 0..d.fields.len() { if d.fields[i].0.follows() == .Some(f) { Mac.then(d.fields[i].1, v) }; if f.follows() == .Some(d.fields[i].0) { Mac.then(v, d.fields[i].1) } }
+    d.fields.push((f, v))
+    v
+}
+
+fn Field.follows(f: Field) -> Option<Field> {
+    match f { .To => .Some(.Cc), .Cc => .Some(.Bcc), .Bcc => .Some(.Subject), .Title => .Some(.Guests), .Guests => .Some(.When), .When => .Some(.Where), .Where => .Some(.Notes), .Notes => .Some(.Title), .SplitName => .Some(.SplitRule), .SplitRule => .Some(.SplitName), _ => .None }
+}
+/// The one-line fields.
+const FIELDS: [Field; 13] = [.SplitName, .SplitRule, .To, .Cc, .Bcc, .Subject, .Search, .Order, .Title, .Guests, .When, .Where, .Notes]
 
 /// Attributes for a look, made once.
 fn Desk.look(mut d: Desk, l: Look) -> Obj needs { Mac } {
     for k in d.looks { if k.0 == l { return k.1 } }
     let a = Mac.init(Mac.alloc(Mac.dict_class()))
-    let color = gray_of(l.gray)
-    with_ns("NSFont") { n => Mac.put(a, Mac.font(Mac.font_class(), l.size.to_f64(), if l.bold { 0.3 } else { 0.0 }), n) }
+    let color = tint(l.color)
+    with_ns("NSFont") { n => Mac.put(a, match l.face { .Mono => Mac.mono(Mac.font_class(), l.size.to_f64(), 0.0), _ => Mac.font(Mac.font_class(), l.size.to_f64(), if l.face == .Semi { 0.3 } else { 0.0 }) }, n) }
     with_ns("NSColor") { n => Mac.put(a, color, n) }
     with_ns("CTForegroundColor") { n => Mac.put(a, Mac.cg(color), n) }
     let p = Mac.init(Mac.alloc(Mac.para_class()))
-    Mac.spacing(p, 4.0)
+    Mac.spacing(p, 10.0)
     with_ns("NSParagraphStyle") { n => Mac.put(a, p, n) }
     Mac.free(p)
     d.looks.push((l, a))
@@ -359,7 +555,7 @@ fn Desk.rich(mut d: Desk, runs: [Run]) -> Obj needs { Mac } {
         let t = ns(r.text)
         let look = d.look(r.look)
         // A link is its own address, so its look cannot be shared.
-        if r.look.link { with_ns("NSLink") { n => Mac.put(look, t, n) } }
+        if r.look.link { with_ns("NSLink") { n => if r.to.len > 0 { with_ns(r.to) { u => Mac.put(look, u, n) } } else { Mac.put(look, t, n) } } }
         let piece = Mac.init_piece(Mac.alloc(Mac.piece_class()), t, look)
         Mac.append(out, piece)
         Mac.free(piece)
@@ -371,28 +567,50 @@ fn Desk.rich(mut d: Desk, runs: [Run]) -> Obj needs { Mac } {
 /// `a` in the Mac's own terms: up is up, inside something `h` high.
 fn upright(a: Area, h: f32) -> Rect { Rect { x: wide(a.x), y: wide(h - a.y - a.h), w: wide(a.w), h: wide(a.h) } }
 
-fn Desk.paint(mut d: Desk, mut c: Canvas, s: Scene, inside: f32) needs { Mac } {
-    let scale = Mac.scale(d.win)
-    let (w, h) = ((wide(s.at.w) * scale).to_u64(), (wide(s.at.h) * scale).to_u64())
-    if w != c.w || h != c.h {
-        for s in c.sheets { Mac.free(s) }
-        c.sheets.clear()
-        for _ in 0..2 { if new_sheet(w, h) is .Some(s) { c.sheets.push(s) } else { return } }
-        c.w = w
-        c.h = h
+/// The colour to fill or draw with.
+fn dye(ctx: Obj, colored: bool, c: u32, line: bool) needs { Mac } {
+    let (r, g, b) = (part(c >> 16u32), part(c >> 8u32), part(c))
+    if colored { if line { Mac.ink_line(ctx, r, g, b, 1.0) } else { Mac.ink(ctx, r, g, b, 1.0) } }
+    else if line { Mac.gray_line(ctx, g, 1.0) } else { Mac.gray(ctx, g, 1.0) }
+}
+
+fn draw_icon(ctx: Obj, m: Mark, high: f32) needs { Mac } {
+    let k = m.size / 20.0
+    let left = m.x - m.size / 2.0
+    let top = m.y - m.size / 2.0
+    let b = std.bytes.of_str(m.icon.lines())
+    let at: u64 = 0
+    let n: [f32; 6] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    while true {
+        match step(b, mut at, mut n) {
+            'M' => Mac.go(ctx, wide(left + n[0] * k), wide(high - top - n[1] * k))
+            'L' => Mac.line_to(ctx, wide(left + n[0] * k), wide(high - top - n[1] * k))
+            'C' => Mac.curve_to(ctx, wide(left + n[0] * k), wide(high - top - n[1] * k), wide(left + n[2] * k), wide(high - top - n[3] * k), wide(left + n[4] * k), wide(high - top - n[5] * k))
+            'Z' => Mac.close(ctx)
+            'R' => { let p = Mac.round_path(Rect { x: wide(left + n[0] * k), y: wide(high - top - (n[1] + n[3]) * k), w: wide(n[2] * k), h: wide(n[3] * k) }, wide(n[4] * k), wide(n[4] * k), .None); Mac.add_path(ctx, p); Mac.free(p) }
+            'O' => Mac.ring_in(ctx, Rect { x: wide(left + (n[0] - n[2]) * k), y: wide(high - top - (n[1] + n[2]) * k), w: wide(n[2] * 2.0 * k), h: wide(n[2] * 2.0 * k) })
+            _ => break
+        }
     }
-    c.turn = 1 - c.turn
-    let sheet = c.sheets[c.turn]
-    let _ = Mac.lock(sheet, 0u32, .None)
-    let .Some(ctx) = Mac.bitmap(Mac.pixels(sheet), w, h, 8, Mac.stride(sheet), d.space, 0u32) else { let _ = Mac.unlock(sheet, 0u32, .None); return }
+    Mac.stroke(ctx)
+}
+
+/// Draw a tile on `sheet`.
+fn Desk.paint(mut d: Desk, sheet: Sheet, c: Scene, scale: f64) needs { Mac } {
+    let _ = Mac.lock(sheet.raw, 0u32, .None)
+    let ink = sheet.colored
+    let .Some(ctx) = Mac.bitmap(Mac.pixels(sheet.raw), sheet.w, sheet.h, 8, Mac.stride(sheet.raw), if ink { d.rgb } else { d.gray }, if ink { 8194u32 } else { 0u32 }) else { let _ = Mac.unlock(sheet.raw, 0u32, .None); return }
     Mac.zoom(ctx, scale, scale)
-    Mac.gray(ctx, part(s.bg.to_u32()), 1.0)
-    Mac.fill_rect(ctx, Rect { x: 0.0, y: 0.0, w: wide(s.at.w), h: wide(s.at.h) })
-    for item in s.items {
+    dye(ctx, ink, c.bg, false)
+    Mac.fill_rect(ctx, Rect { x: 0.0, y: 0.0, w: wide(c.at.w) + 1.0, h: wide(c.at.h) + 1.0 })
+    Mac.line_width(ctx, 1.4)
+    Mac.line_end(ctx, 1i32)
+    Mac.line_turn(ctx, 1i32)
+    for item in c.items {
         match item {
             .Box(b) => {
-                Mac.gray(ctx, part(b.gray.to_u32()), 1.0)
-                let r = upright(b.at, s.at.h)
+                dye(ctx, ink, b.color, false)
+                let r = upright(b.at, c.at.h)
                 if b.round == 0.0 { Mac.fill_rect(ctx, r) } else {
                     let p = Mac.round_path(r, wide(b.round), wide(b.round), .None)
                     Mac.add_path(ctx, p)
@@ -400,29 +618,111 @@ fn Desk.paint(mut d: Desk, mut c: Canvas, s: Scene, inside: f32) needs { Mac } {
                     Mac.free(p)
                 }
             }
+            .Icon(m) => { dye(ctx, ink, m.color, true); draw_icon(ctx, m, c.at.h) }
             .Text(l) => {
                 let t = d.rich(l.runs)
                 let line = Mac.set_line(t)
                 Mac.free(t)
                 let long = Mac.width(line, .None, .None, .None)
-                if long > wide(l.w) {
-                    if Mac.cut(line, wide(l.w), 1u32, d.more) is .Some(short) { Mac.free(line); line = short }
+                if long > wide(l.w) && l.runs.len() > 0 {
+                    // The dots look like the words they follow.
+                    let mark = d.rich([Run { text: "…", look: l.runs[l.runs.len() - 1].look }])
+                    let more = Mac.set_line(mark)
+                    Mac.free(mark)
+                    if Mac.cut(line, wide(l.w), 1u32, more) is .Some(short) { Mac.free(line); line = short }
+                    Mac.free(more)
                 }
                 let size = if l.runs.len() > 0 { l.runs[0].look.size.to_f32() } else { 0.0 }
-                Mac.pen(ctx, wide(l.x) - if l.right { std.num.min(long, wide(l.w)) } else { 0.0 }, wide(s.at.h - l.y - size * 0.35))
+                Mac.pen(ctx, wide(l.x) - if l.right { std.num.min(long, wide(l.w)) } else { 0.0 }, wide(c.at.h - l.y - size * 0.35))
                 Mac.draw_line(line, ctx)
                 Mac.free(line)
             }
         }
     }
     Mac.free(ctx)
-    let _ = Mac.unlock(sheet, 0u32, .None)
-    Mac.contents(c.layer, sheet)
-    Mac.density(c.layer, scale)
-    Mac.round(c.layer, wide(s.round))
-    Mac.frame(c.view, upright(s.at, inside))
+    let _ = Mac.unlock(sheet.raw, 0u32, .None)
+}
+
+/// A sheet of this size that the screen is done with, or a new one.
+fn Desk.blank(mut d: Desk, w: u64, h: u64, colored: bool) -> Option<Sheet> needs { Mac } {
+    for i in 0..d.spare.len() {
+        let s = d.spare[i]
+        if s.w == w && s.h == h && s.colored == colored && !Mac.busy(s.raw) { let _ = try d.spare.remove(i); return .Some(s) }
+    }
+    new_sheet(w, h, colored, d.words)
+}
+
+/// Bring the tiles on screen in line with `scenes`.
+fn Desk.hang(mut d: Desk, mut wall: Wall, move scenes: Vec<Scene>, high: f32) needs { Mac } {
+    let scale = Mac.scale(d.win)
+    for i in 0..wall.tiles.len() { wall.tiles[i].live = false }
+    // First every tile that was there before, so that none of them is taken for another.
+    let place: Vec<u64> = []
+    for s in scenes {
+        let at = std.u64.MAX
+        for i in 0..wall.tiles.len() { if wall.tiles[i].id == s.id && !wall.tiles[i].live { at = i; wall.tiles[i].live = true; break } }
+        place.push(at)
+    }
+    let free: u64 = 0
+    let order: u64 = 0
+    for s in move scenes {
+        let i = place[order]
+        order += 1
+        if i == std.u64.MAX {
+            while free < wall.tiles.len() && wall.tiles[free].live { free += 1 }
+            if free == wall.tiles.len() {
+                let layer = Mac.init(Mac.alloc(Mac.layer_class()))
+                Mac.add_layer(Mac.layer(d.root), layer)
+                with_ns("topLeft") { n => Mac.gravity(layer, n) }
+                wall.tiles.push(Canvas { id: s.id, layer })
+            }
+            i = free
+            wall.tiles[i].id = s.id
+            wall.tiles[i].live = true
+        }
+        d.set_tile(mut wall.tiles[i], s, scale, high)
+        Mac.depth(wall.tiles[i].layer, wall.depth + order.to_f64())
+    }
+    for i in 0..wall.tiles.len() {
+        if wall.tiles[i].live { continue }
+        Mac.set_hidden(wall.tiles[i].layer, true)
+        if std.mem.take(mut wall.tiles[i].sheet) is .Some(old) { Mac.contents(wall.tiles[i].layer, .None); d.spare.push(old) }
+        wall.tiles[i].items.clear()
+    }
+    // Enough for the two rows a key changes, and no more.
+    while d.spare.len() > 4 { let old = d.spare[0]; let _ = try d.spare.remove(0); Mac.free(old.raw) }
+}
+
+fn snap(v: f32, scale: f64) -> f32 { (std.f64.floor(wide(v) * scale + 0.5) / scale).to_f32() }
+
+fn Desk.set_tile(mut d: Desk, mut c: Canvas, move s: Scene, scale: f64, high: f32) needs { Mac } {
+    let l = c.layer
+    // Whole pixels, so that text stays sharp.
+    s.at = area(snap(s.at.x, scale), snap(s.at.y, scale), snap(s.at.w, scale), snap(s.at.h, scale))
+    let (w, h) = ((wide(s.at.w) * scale).to_u64(), (wide(s.at.h) * scale).to_u64())
+    let bare = s.items.len() == 0 || w == 0 || h == 0
+    let same = if c.sheet is .Some(o) { !bare && o.w == w && o.h == h && c.bg == s.bg && c.items == s.items } else { false }
+    if !same {
+        if std.mem.take(mut c.sheet) is .Some(old) { d.spare.push(old) }
+        if !bare {
+            if d.blank(w, h, s.colored()) is .Some(new) {
+                d.paint(new, s, scale)
+                Mac.contents(l, .Some(new.raw))
+                Mac.density(l, scale)
+                c.sheet = .Some(new)
+            }
+        } else { Mac.contents(l, .None) }
+    }
+    Mac.fill(l, Mac.cg(tint(s.bg)))
+    Mac.frame(l, upright(s.at, high))
+    Mac.round(l, wide(s.round))
+    // A layer cannot both cast a shadow and cut its corners, and the ones with a shadow have nothing to cut.
+    Mac.clips(l, !s.shadow && s.round > 0.0)
+    Mac.shade(l, if s.shadow { 0.16f32 } else { 0.0f32 })
+    if s.shadow { Mac.blur(l, 14.0); Mac.shift(l, Point { x: 0.0, y: -5.0 }) }
+    Mac.set_hidden(l, false)
     for i in 0..s.spots.len() {
-        if i == c.spots.len() { let l = Mac.init(Mac.alloc(Mac.layer_class())); Mac.add_layer(c.layer, l); c.spots.push(l) }
+        if i == c.spots.len() { let new = Mac.init(Mac.alloc(Mac.layer_class())); Mac.add_layer(l, new); c.spots.push(new) }
         let p = s.spots[i]
         Mac.frame(c.spots[i], upright(p.at, s.at.h))
         Mac.fill(c.spots[i], Mac.cg(tint(p.color)))
@@ -431,14 +731,23 @@ fn Desk.paint(mut d: Desk, mut c: Canvas, s: Scene, inside: f32) needs { Mac } {
     }
     for i in s.spots.len()..std.num.max(c.shown, s.spots.len()) { Mac.set_hidden(c.spots[i], true) }
     c.shown = s.spots.len()
+    c.items = move s.items
+    c.bg = s.bg
 }
 
 fn State.words(s: State, f: Field) -> str {
-    match f { .To => s.draft.to.clone(), .Cc => s.draft.cc.clone(), .Subject => s.draft.subject.clone(), .Body => s.draft.body.clone(), .Search => s.query.clone(), .Order => s.order.clone() }
+    match f {
+        .To => s.draft.to.clone(), .Cc => s.draft.cc.clone(), .Bcc => s.draft.bcc.clone(), .Subject => s.draft.subject.clone(), .Body => s.draft.body.clone()
+        .Search => s.query.clone(), .Order => s.order.clone(), .SplitName => s.edit_name.clone(), .SplitRule => s.edit_rule.clone(), _ => s.cal.word(f)
+    }
 }
-/// Whether the field `f` is on screen.
+/// Whether the field `f` can be typed in now.
 fn State.shows(s: State, f: Field) -> bool {
-    match f { .Search => s.panel == .Search, .Order => s.panel == .Palette, _ => s.screen == .Compose }
+    match f {
+        .Search => s.panel == .Search, .Order => s.panel is .Palette | .Snooze, .Title | .Guests | .When | .Where | .Notes => s.panel == .Event && s.cal.seen is .None
+        .SplitName | .SplitRule => s.panel == .Settings && s.edit is .Some(_)
+        .To | .Subject => s.screen == .Compose && (!s.answering() || s.draft.wide), _ => s.screen == .Compose && s.draft.wide
+    }
 }
 
 /// Bring the window in line with the app.
@@ -446,56 +755,81 @@ pub fn Desk.show(mut d: Desk, mut s: State) needs { Mac, Cocoa } {
     let change = Mac.change_class()
     Mac.begin(change)
     Mac.still(change, true)
-    let c = d.base.lend()
-    d.paint(mut c, draw(s), s.h)
-    d.base = move c
-    let over = float(s)
-    if over is .Some(scene) {
-        let c = d.top.lend()
-        d.paint(mut c, scene, s.h)
-        d.top = move c
+    // The red, yellow and green buttons sit in the middle of the strip.
+    for i in 0..3u64 { if Mac.light(d.win, i) is .Some(b) { if Mac.holder(b) is .Some(v) { Mac.move_view(b, Point { x: 11.0 + i.to_f64() * 20.0, y: Mac.bounds(v).h - 20.0 - Mac.bounds(b).h / 2.0 }) } } }
+    // Texts first: how high they come out decides where everything else goes.
+    for i in 0..d.pages.len() { d.pages[i].live = false }
+    let texts = s.texts()
+    let col = s.column()
+    if has_id(texts, WRITE) && s.focus is .Some(f) { if f is .To | .Body | .Cc { let p = d.pages[d.page(mut s, WRITE)]; let look = plain(d.shade(INK), 16u8); d.fill(p, [Run { text: s.draft.body.clone(), look }], true); Mac.typing(p.text, d.look(look)) } }
+    for k in texts {
+        let i = d.page(mut s, k)
+        let p = d.pages[i]
+        // A page of WebKit's says how high it is by itself.
+        if p.web { continue }
+        Mac.frame(p.scroll, Rect { x: wide(col.x) - 5.0, y: 0.0, w: wide(col.w) + 10.0, h: 40.0 })
+        let (m, c) = (Mac.setter(p.text), Mac.column(p.text))
+        Mac.lay_out(m, c)
+        let h = Mac.used(m, c).h.to_f32() + 4.0
+        if s.height(k) != h { on(mut s, .Tall { k, h }) }
     }
-    Mac.set_hidden(d.top.view, over is .None)
-    // A panel has the floor: everything behind it steps back.
-    let dim = if s.panel is .Palette | .Snooze { 0.4 } else { 1.0 }
-    Mac.alpha(d.base.view, dim)
-    let writes = s.screen == .Compose
-    if s.focus is .Some(_) { d.need_fields() }
-    for i in 0..d.fields.len() {
-        let on = s.shows(FIELDS[i])
-        Mac.set_hidden(d.fields[i], !on)
-        if on { Mac.frame(d.fields[i], upright(s.place(FIELDS[i]), s.h)); if i < 3 { Mac.alpha(d.fields[i], dim) } }
+    s.layout = false
+    let base = std.mem.replace(mut d.base, Wall { depth: 0.0 })
+    d.hang(mut base, draw(s), s.h)
+    d.base = move base
+    let over = std.mem.replace(mut d.over, Wall { depth: 0.0 })
+    d.hang(mut over, float(s), s.h)
+    d.over = move over
+    let top = s.top()
+    for i in 0..d.pages.len() {
+        let p = d.pages[i]
+        let seen = false
+        if p.live && (!p.web || p.ready) { if s.text_place(p.part) is .Some(a) {
+            let from = std.num.max(a.y, top)
+            let to = std.num.min(a.y + a.h, s.h)
+            if to > from + 1.0 {
+                seen = true
+                if p.part == WRITE { Mac.min_size(p.text, Point { x: 0.0, y: wide(a.h) }) }
+                if p.web { Mac.frame(p.text, Rect { x: 0.0, y: 0.0, w: wide(a.w), h: wide(a.h) }) }
+                Mac.frame(p.scroll, upright(if p.web { area(a.x, from, a.w, to - from) } else { area(a.x - 5.0, from, a.w + 10.0, to - from) }, s.h))
+                Mac.scroll_to(p.clip, Point { x: 0.0, y: wide(from - a.y) })
+                d.pages[i].from = wide(from - a.y)
+            }
+        } }
+        Mac.set_hidden(p.scroll, !seen)
     }
-    let open = writes || s.screen == .Reader && s.letters() is .Some(_)
-    if open {
-        let p = d.need_page()
-        Mac.frame(p.scroll, upright(s.place(.Body), s.h))
-        Mac.inset(p.text, Point { x: wide(s.margin()) - 5.0, y: 10.0 })
-        if !writes && (s.layout || d.writes) {
-            d.fill(p, letter(s), false)
-            s.layout = false
-        }
-        while s.pages > 0i32 { Mac.page_down(p.text, .None); s.pages -= 1i32 }
-        while s.pages < 0i32 { Mac.page_up(p.text, .None); s.pages += 1i32 }
-        Mac.alpha(p.scroll, dim)
+    if s.focus is .Some(f) { let _ = d.field(if f == .Body { .Subject } else { f }) }
+    for f in FIELDS {
+        let on = s.shows(f)
+        let made = false
+        for k in d.fields { if k.0 == f { made = true } }
+        if !on && !made { continue }
+        let v = d.field(f)
+        let at: Option<Area> = if on { s.place(f) } else { .None }
+        if at is .Some(a) { Mac.frame(v, upright(a, s.h)) }
+        Mac.set_hidden(v, at is .None)
     }
-    if d.page is .Some(p) {
-        Mac.set_hidden(p.scroll, !open)
-        if s.focus is .None && open && s.panel == .None {
-            if !writes { let _ = Mac.focus(d.win, .Some(p.text)) }
-            else if std.mem.take(mut d.lent) is .Some(v) {
+    let write: Option<Obj> = .None
+    for p in d.pages { if p.live && p.part == WRITE { write = .Some(p.text) } }
+    if s.focus is .Some(f) { d.give(s, f, write); s.focus = .None }
+    else if s.panel == .None {
+        if s.screen == .Compose {
+            if std.mem.take(mut d.lent) is .Some(v) {
                 let _ = Mac.focus(d.win, .Some(v))
                 // A field selects all of its text when it gets the keyboard; put the caret back instead.
-                if v != p.text && Mac.editor(v) is .Some(e) { Mac.select(e, d.caret) }
+                if write != .Some(v) && Mac.editor(v) is .Some(e) { Mac.select(e, d.caret) }
             }
-        }
-    }
-    if s.focus is .Some(f) { d.give(s, f); s.focus = .None } else if !open && s.panel == .None { let _ = Mac.focus(d.win, .None) }
+        } else if s.screen != .Reader { let _ = Mac.focus(d.win, .None) }
+        else if Mac.focused(d.win) is .Some(v) && !d.is_letter(v) { let _ = Mac.focus(d.win, .None) }
+    } else if s.panel == .Menu || s.panel == .Settings && s.edit is .None { let _ = Mac.focus(d.win, .None) }
     Mac.commit(change)
     Mac.flush(change)
 }
 
-/// Put `runs` in the text view, from the top.
+/// A letter keeps the keyboard, so that what was selected in it can be copied.
+fn Desk.is_letter(d: Desk, v: Obj) -> bool { for p in d.pages { if p.live && p.part != WRITE && p.text == v { return true } }; false }
+
+/// Put `runs` in the text view.
 fn Desk.fill(mut d: Desk, p: Page, move runs: Vec<Run>, writes: bool) needs { Mac } {
     let t = d.rich(runs)
     Mac.undoes(p.text, false)
@@ -504,42 +838,59 @@ fn Desk.fill(mut d: Desk, p: Page, move runs: Vec<Run>, writes: bool) needs { Ma
     Mac.editable(p.text, writes)
     Mac.undoes(p.text, writes)
     Mac.select(p.text, Range { at: 0, len: 0 })
-    Mac.reveal(p.text, Range { at: 0, len: 0 })
-    d.writes = writes
 }
 
 /// Fill the fields on screen from the app and give `f` the keyboard.
-fn Desk.give(mut d: Desk, s: State, f: Field) needs { Mac, Cocoa } {
-    let p = d.need_page()
+fn Desk.give(mut d: Desk, s: State, f: Field, write: Option<Obj>) needs { Mac, Cocoa } {
     d.lent = .None
     if f == .Order && s.screen == .Compose {
-        d.lent = .Some(p.text)
-        for i in 0..3 { if Mac.editor(d.fields[i]) is .Some(e) { d.lent = .Some(d.fields[i]); d.caret = Mac.selected(e) } }
+        d.lent = write
+        for k in d.fields { if Mac.editor(k.1) is .Some(e) { d.lent = .Some(k.1); d.caret = Mac.selected(e) } }
     }
-    if s.screen == .Compose && f is .To | .Body {
-        let look = Look { gray: INK, size: 14u8 }
-        d.fill(p, [Run { text: s.draft.body.clone(), look }], true)
-        Mac.typing(p.text, d.look(look))
-        Mac.then(d.fields[2], p.text)
+    if f == .Order { with_ns(if s.panel == .Snooze { "Try: 8 am, 3 days, aug 7" } else { "" }) { n => Mac.hint(d.field(.Order), n) } }
+    let last: Option<Obj> = .None
+    for k in FIELDS {
+        if !s.shows(k) { continue }
+        let v = d.field(k)
+        with_ns(s.words(k)) { n => Mac.set_value(v, n) }
+        if k == .To && !s.draft.wide { Mac.then(v, d.field(.Subject)) }
+        if k == .Subject { last = .Some(v) }
+        if k == f { let _ = Mac.focus(d.win, .Some(v)) }
     }
-    for i in 0..FIELDS.len() {
-        let k = FIELDS[i]
-        if s.shows(k) { with_ns(s.words(k)) { n => Mac.set_value(d.fields[i], n) } }
-        if k == f { let _ = Mac.focus(d.win, .Some(d.fields[i])) }
+    if write is .Some(p) {
+        if last is .Some(v) { Mac.then(v, p) }
+        if f == .Body { let _ = Mac.focus(d.win, .Some(p)); return }
     }
-    if f == .Body { let _ = Mac.focus(d.win, .Some(p.text)) }
-    else if Mac.focused(d.win) is .Some(v) && Mac.knows(v, Cocoa.sel(c"setInsertionPointColor:")) { Mac.caret(v, tint(BLOOD)) }
+    // The caret takes a while to blink in otherwise, and has the wrong colour on the dark panel.
+    if Mac.focused(d.win) is .Some(v) && Mac.knows(v, Cocoa.sel(c"setInsertionPointColor:")) { Mac.caret(v, tint(if f == .Order { PAPER } else { d.shade(INK) })) }
 }
 
 /// Take what was typed into the Mac's fields.
-fn Desk.pull(d: Desk, mut s: State) needs { Mac } {
-    for i in 0..d.fields.len() {
-        let f = FIELDS[i]
-        if !s.shows(f) { continue }
-        let t = read_ns(Mac.value(d.fields[i]))
-        match f { .To => on(mut s, .To(t)), .Cc => on(mut s, .Cc(t)), .Subject => on(mut s, .Subject(t)), .Search => on(mut s, .Query(t)), _ => on(mut s, .Order(t)) }
+fn Desk.pull(mut d: Desk, mut s: State) needs { Mac } {
+    for k in d.fields.clone() {
+        if !s.shows(k.0) { continue }
+        let t = read_ns(Mac.value(k.1))
+        match k.0 { .To => on(mut s, .To(t)), .Cc => on(mut s, .Cc(t)), .Bcc => on(mut s, .Bcc(t)), .Subject => on(mut s, .Subject(t)), .Search => on(mut s, .Query(t)), .Order => on(mut s, .Order(t)), _ => on(mut s, .Typed(k.0, t)) }
     }
-    if d.page is .Some(p) && s.screen == .Compose && d.writes { on(mut s, .Body(read_ns(Mac.text(p.text)))) }
+    if s.screen != .Compose { return }
+    for p in d.pages {
+        if !p.live || p.part != WRITE { continue }
+        on(mut s, .Body(read_ns(Mac.text(p.text))))
+        // The Mac scrolled to keep the caret in sight: the whole page goes along.
+        let gone = Mac.bounds(p.clip).y - p.from
+        if gone > 0.5 || gone < -0.5 { on(mut s, .Nudge(gone.to_f32())) }
+    }
+}
+
+/// Ask for files to send along.
+pub fn Desk.choose(d: Desk, mut s: State) needs { Mac } {
+    let p = Mac.chooser(Mac.chooser_class())
+    Mac.many(p, true)
+    if Mac.ask(p) == 1 {
+        let all = Mac.chosen(p)
+        for i in 0..Mac.count(all) { s.draft.files.push(read_ns(Mac.path(Mac.item(all, i)))) }
+        s.draft.touched = true
+    }
 }
 
 /// Wait up to `wait` seconds for something to happen and act on it. True when something may have changed.
@@ -554,7 +905,7 @@ pub fn Desk.turn(mut d: Desk, mut s: State, wait: f64) -> bool needs { Mac, Coco
         let (screen, panel) = (s.screen, s.panel)
         if d.take(mut s, e) { changed = true }
         // The next key may belong to a field that does not have the keyboard yet.
-        if s.focus is .Some(_) || s.quit || s.screen != screen || s.panel != panel { break }
+        if s.focus is .Some(_) || s.quit || s.swap || s.screen != screen || s.panel != panel { break }
     }
     let b = Mac.bounds(d.root)
     if b.w.to_f32() != s.w || b.h.to_f32() != s.h { on(mut s, .Size { w: b.w.to_f32(), h: b.h.to_f32() }); changed = true }
@@ -593,7 +944,7 @@ fn Desk.take(mut d: Desk, mut s: State, e: Obj) -> bool needs { Mac, Cocoa } {
             if !cmd && Mac.focused(d.win) is .Some(v) && Mac.knows(v, Cocoa.sel(c"hasMarkedText")) && Mac.composing(v) { Mac.send(d.app, e); d.pull(mut s); return true }
             let ch: u32 = 0u32
             if Mac.chars(e) is .Some(t) { let k = read_ns(t); if k.len > 0 { ch = std.text.scalar_at(k, 0) } }
-            if s.screen == .Compose { d.pull(mut s) }
+            if s.screen == .Compose || s.panel is .Event | .Settings { d.pull(mut s) }
             match press(s, ch, cmd, flags & SHIFT != 0, flags & (CONTROL | OPTION) != 0) {
                 .Do(m) => { on(mut s, m); return true }
                 .Nothing => return false
@@ -607,13 +958,29 @@ fn Desk.take(mut d: Desk, mut s: State, e: Obj) -> bool needs { Mac, Cocoa } {
         1 => {
             let at = Mac.where(e)
             let m = click(s, at.x.to_f32(), s.h - at.y.to_f32())
+            // Text can also come from the menus, dictation or the spelling fixes, without a key.
+            if s.screen == .Compose || s.panel is .Event | .Settings { d.pull(mut s) }
             if Mac.is_key(d.win) && move m is .Some(msg) { on(mut s, move msg); return true }
             Mac.send(d.app, e)
+            // It may have hit a link in a page.
+            for p in d.pages { if p.web && p.live { d.listen_until = std.u64.MAX } }
             false
+        }
+        // The right button. WebKit's own menu would open links inside the mail.
+        3 => { for p in d.pages { if p.web && p.live && s.panel == .None { return false } }; Mac.send(d.app, e); false }
+        // The mouse moves.
+        5 => {
+            let at = Mac.where(e)
+            let (tap, _) = under(s, at.x.to_f32(), s.h - at.y.to_f32())
+            if tap is .Some(.Slot(_)) { tap = .None }
+            Mac.send(d.app, e)
+            if tap == s.hover { return false }
+            on(mut s, .Hover(tap))
+            true
         }
         // A scroll.
         22 => {
-            if s.screen != .List || s.panel is .Palette | .Snooze { Mac.send(d.app, e); return false }
+            if s.panel is .Palette | .Snooze | .Event | .Settings { return false }
             let dy = Mac.delta(e)
             if dy == 0.0 { return false }
             on(mut s, .Wheel((dy * if Mac.precise(e) { -1.0 } else { -20.0 }).to_f32()))

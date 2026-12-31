@@ -1,109 +1,150 @@
-/// How it looks, and what the keyboard and the mouse mean. Gray text and boxes, plus a few spots of
-/// colour. Nothing here knows about the Mac, so all of it runs in tests.
+/// The mail screens: the list, an open thread, a mail being written, and what floats above them.
 namespace bloodhuman
 
-const BG: u8 = 14u8
-const PANEL: u8 = 27u8
-const EDGE: u8 = 43u8
-const PICK: u8 = 31u8
-const INK: u8 = 237u8
-const SOFT: u8 = 157u8
-const FAINT: u8 = 102u8
-pub const BLOOD: u32 = 0xE5484Du32
+pub const RAIL: f32 = 48.0
+const STRIP: f32 = 40.0
+/// The middle of the line of titles.
+const MID: f32 = 91.0
+const FOLD: f32 = 53.0
 
-/// How a run of text is set.
-@derive(Copy, Eq)
-pub struct Look { gray: u8, size: u8, bold: bool = false, link: bool = false }
-pub struct Run { text: str, look: Look }
-/// One line of text, centred on `y` and cut to `w`. It ends at `x` when `right` is set.
-pub struct Line { x: f32, y: f32, w: f32, right: bool, runs: Vec<Run> }
-@derive(Copy, Eq)
-pub struct Area { x: f32, y: f32, w: f32, h: f32 }
-@derive(Copy) pub struct Slab { at: Area, round: f32, gray: u8 }
-@derive(Copy) pub struct Spot { at: Area, round: f32, color: u32 }
-@derive(Copy, Eq) pub enum Tap { Row(u64), Tab(Split), Do(Act), Pick(u64) }
-@derive(Copy) pub struct Hit { at: Area, tap: Tap }
+/// How wide the panel on the right is. Small windows do without it.
+pub fn State.side(s: State) -> f32 {
+    if s.w < 1080.0 { return 0.0 }
+    if s.screen == .Week { std.num.min(std.num.max(s.w * 0.2, 260.0), 345.0) } else { std.num.min(std.num.max(s.w * 0.245, 280.0), 423.0) }
+}
+/// Where the main part ends.
+pub fn State.edge(s: State) -> f32 { s.w - s.side() }
+/// The white card a mail sits on. Only `x` and `w` mean something.
+fn State.card(s: State) -> Area {
+    let roomy = s.edge() > 1000.0
+    let end = s.edge() - if roomy { 64.0 } else { 20.0 }
+    let w = std.num.min(end - RAIL - if roomy { 64.0 } else { 20.0 }, 839.0)
+    area(end - w, 0.0, w, 0.0)
+}
+/// The text on that card.
+pub fn State.column(s: State) -> Area { let c = s.card(); area(c.x + 36.0, 0.0, c.w - 72.0, 0.0) }
+/// Where the scrolling part of the window starts.
+pub fn State.top(s: State) -> f32 { if s.screen == .Reader || s.answering() { if s.headline().len() > 1 { TOP + 32.0 } else { TOP } } else { TOP } }
+/// The open mail is a reply, shown under its thread.
+pub fn State.answering(s: State) -> bool { s.screen == .Compose && s.draft.thread != 0 && s.draft.thread == s.reading && s.letters() is .Some(_) }
+fn State.headline(s: State) -> Vec<str> {
+    let t: str = if s.store.find(s.reading) is .Some(i) { s.title(s.store.rows[i]) } else { "" }
+    wrap(t, plain(INK, 24u8), s.column().w - 170.0, 2)
+}
 
-/// What is drawn, back to front.
-pub enum Item { Box(Slab), Text(Line) }
-
-/// One surface: the window, or the panel on top of it. Spots lie above everything else.
-pub struct Scene { at: Area, bg: u8, round: f32 = 0.0, items: Vec<Item> = [], spots: Vec<Spot> = [], hits: Vec<Hit> = [] }
-
-pub fn Area.holds(a: Area, x: f32, y: f32) -> bool { x >= a.x && x < a.x + a.w && y >= a.y && y < a.y + a.h }
-fn look(gray: u8, size: u8) -> Look { Look { gray, size } }
-fn bold(gray: u8, size: u8) -> Look { Look { gray, size, bold: true } }
-fn Scene.text(mut c: Scene, x: f32, y: f32, w: f32, t: str, l: Look) { c.items.push(.Text(Line { x, y, w, right: false, runs: [Run { text: t.clone(), look: l }] })) }
-fn Scene.end(mut c: Scene, x: f32, y: f32, t: str, l: Look) { c.items.push(.Text(Line { x, y, w: 400.0, right: true, runs: [Run { text: t.clone(), look: l }] })) }
-
-const SIDE: f32 = 28.0
-
-pub fn draw(s: State) -> Scene {
-    let c = Scene { at: Area { x: 0.0, y: 0.0, w: s.w, h: s.h }, bg: BG }
-    if s.screen == .List && s.view.len() > 0 { rows(mut c, s) }
-    header(mut c, s)
+/// Everything under the panels, back to front.
+pub fn draw(s: State) -> Vec<Scene> { let out = by_day(s); if s.dark { darken(mut out) }; out }
+fn by_day(s: State) -> Vec<Scene> {
+    if s.screen == .Week { return week(s) }
+    let out: Vec<Scene> = []
+    frame(mut out, s)
     match s.screen {
-        .List => if s.view.len() == 0 { empty(mut c, s) }
-        .Reader => if s.letters() is .None {
-            let why: str = if s.failed.len > 0 { s.failed.clone() } else if s.linked { "Opening" } else { "You are offline, and this thread was not opened before." }
-            c.text(s.margin(), s.h / 2.0, s.column(), why, look(SOFT, 14u8))
-        }
-        .Compose => {
-            let y = TOP
-            for name in ["To", "Cc", "Subject"] { c.text(s.margin(), y + FIELD / 2.0, 60.0, name, look(FAINT, 13u8)); y += FIELD }
-            c.items.push(.Box(Slab { at: Area { x: s.margin(), y: y + 4.0, w: s.column(), h: 1.0 }, round: 0.0, gray: EDGE }))
-        }
+        .List => rows(mut out, s)
+        _ => thread(mut out, s)
     }
-    footer(mut c, s)
-    c
+    header(mut out, s)
+    strip(mut out, s)
+    side(mut out, s)
+    out
 }
 
-/// Where the column of text starts.
-pub fn State.margin(s: State) -> f32 { (s.w - s.column()) / 2.0 }
-pub const FIELD: f32 = 32.0
-
-/// Where the text field `f` sits in the window.
-pub fn State.place(s: State, f: Field) -> Area {
-    let line: f32 = match f { .Cc => 1.0, .Subject => 2.0, _ => 0.0 }
-    match f {
-        .Search => Area { x: SIDE + 18.0, y: MID - 13.0, w: s.w - 180.0, h: 24.0 }
-        .Order => Area { x: (s.w - 520.0) / 2.0 + 20.0, y: 110.0 + 17.0, w: 480.0, h: 22.0 }
-        .Body => { let y = if s.screen == .Compose { TOP + FIELD * 3.0 + 6.0 } else { TOP }; Area { x: 0.0, y, w: s.w, h: s.h - FOOT - y } }
-        _ => Area { x: s.margin() + 62.0, y: TOP + FIELD * line + 6.0, w: s.column() - 62.0, h: 20.0 }
-    }
+/// The window itself: white, with the lines that divide it.
+fn frame(mut out: Vec<Scene>, s: State) {
+    let c = tile(1, area(0.0, 0.0, s.w, s.h), PAPER)
+    c.spot(area(RAIL - 1.0, STRIP, 1.0, s.h), 0.0, RIM)
+    out.push(move c)
 }
 
-/// The middle of the header, clear of the window's own buttons.
-const MID: f32 = 38.0
+fn strip(mut out: Vec<Scene>, s: State) {
+    let c = tile(2, area(0.0, 0.0, s.w, STRIP), PAPER)
+    c.box(area(0.0, STRIP - 1.0, s.w, 1.0), 0.0, HAIR)
+    let pill = area(84.0, 8.5, s.w - 100.0, 23.0)
+    c.box(pill, 4.0, HAIR)
+    c.box(area(pill.x + 1.0, pill.y + 1.0, pill.w - 2.0, pill.h - 2.0), 3.0, PAPER)
+    let n = s.store.unread()
+    let place: str = match s.screen {
+        .Week => s.span()
+        .Compose if !s.answering() => "New Message"
+        _ => if s.searching() { "Search" } else { let k = s.split.to_u64(); if n[k] > 0 { "${s.split_name(s.split)} (${n[k]})" } else { s.split_name(s.split) } }
+    }
+    // Old mail stays on screen when Google ends the sign-in, so say that it has.
+    let out_now = s.sign_in is .Ask | .Client && s.store.rows.len() > 0
+    let said: str = if s.trouble.len > 0 { s.trouble.clone() } else if out_now { "Signed out. Press ⌘K, then Sign in to Google" } else { "${place} - BloodHuman" }
+    let l = plain(if s.trouble.len > 0 || out_now { INK } else { SOFT }, 12u8)
+    c.text(std.num.max((s.w - measure(said, l)) / 2.0, 96.0), 20.0, s.w - 130.0, said, l)
+    out.push(move c)
+    // Mail or calendar.
+    let r = tile(3, area(4.0, 134.0, 40.0, 78.0), PAPER)
+    r.box(area(2.5, 3.0, 35.0, 72.0), 17.5, 0xF1F0EBu32)
+    let on = if s.screen == .Week { 56.0 } else { 21.0 }
+    r.box(area(5.5, on - 14.5, 29.0, 29.0), 14.5, PAPER)
+    let pairs: [(Icon, f32, bool, Act); 2] = [(Icon.Mail, 21.0, s.screen != .Week, Act.Mail), (Icon.Calendar, 56.0, s.screen == .Week, Act.Week)]
+    for p in pairs {
+        let (icon, y, here, act) = p
+        let at = area(2.5, y - 17.0, 35.0, 34.0)
+        r.icon(icon, 20.0, y, if here || s.hover == .Some(.Do(act)) { INK } else { 0x85837Fu32 })
+        r.hit(at, .Do(act))
+    }
+    out.push(move r)
+}
 
-fn header(mut c: Scene, s: State) {
-    if s.screen == .Reader {
-        let title: str = ""
-        if s.store.find(s.reading) is .Some(i) { title = s.title(s.store.rows[i]) }
-        c.text(SIDE, MID, 20.0, "‹", look(FAINT, 18u8))
-        c.hits.push(Hit { at: Area { x: 0.0, y: MID - 14.0, w: 48.0, h: 28.0 }, tap: .Do(.Back) })
-        c.text(SIDE + 20.0, MID, s.w - 200.0, title, bold(INK, 18u8))
-        c.end(s.w - SIDE, MID, "${s.cur + 1} of ${s.view.len()}", look(FAINT, 13u8))
-    } else if s.screen == .Compose { c.text(s.margin(), MID, 300.0, if s.draft.thread != 0 { "Reply" } else { "New message" }, bold(INK, 18u8)) }
-    else if s.panel == .Search || s.searching() {
-        c.text(SIDE, MID, 20.0, "/", bold(INK, 18u8))
-        if s.panel != .Search { c.text(SIDE + 20.0, MID, s.w - 200.0, s.query, look(INK, 18u8)) }
-        c.end(s.w - SIDE, MID, "${s.view.len()} found", look(FAINT, 13u8))
+fn header(mut out: Vec<Scene>, s: State) {
+    let r = s.edge()
+    let top = s.top()
+    let c = tile(4, area(RAIL, STRIP, r - RAIL, top - STRIP), PAPER)
+    let y = MID - STRIP
+    let end = r - RAIL
+    if s.screen != .List {
+        let col = s.column()
+        let x = col.x - RAIL
+        let stop = x + col.w
+        c.button(s, .Back, std.num.min(55.0, x - 24.0), y, .Do(.Back))
+        if s.screen == .Compose && !s.answering() { c.text(x, y, col.w, "New Message", plain(INK, 24u8)) } else {
+            let lines = s.headline()
+            for i in 0..lines.len() { c.text(x, y + i.to_f32() * 32.0, col.w - 160.0, lines[i], plain(INK, 24u8)) }
+            let tools: [(Icon, Act); 5] = [(Icon.Down, Act.Down), (Icon.Up, Act.Up), (Icon.Bolt, Act.Palette), (Icon.Clock, Act.Snooze), (Icon.Check, Act.Done)]
+            for i in 0..5 { c.button(s, tools[i].0, stop - 10.0 - i.to_f32() * 29.0, y, .Do(tools[i].1)) }
+        }
+        if s.read_off > 0.0 { c.box(area(x - 36.0, top - STRIP - 1.0, col.w + 72.0, 1.0), 0.0, HAIR) }
+    } else if s.panel == .Search || s.searching() {
+        if s.panel != .Search {
+            let x: f32 = 68.0
+            for w in std.text.split(s.query.trim(), " ") {
+                let wide = measure(w, plain(INK, 19u8))
+                // An operator sits in a box of its own.
+                if w.contains(":") {
+                    c.box(area(x, y - 14.0, wide + 6.0, 28.0), 3.0, 0xE6E6E6u32)
+                    c.box(area(x + 2.0, y - 12.0, wide + 2.0, 24.0), 2.0, PAPER)
+                    c.text(x + 3.0, y, wide + 8.0, w, plain(INK, 19u8))
+                    x += wide + 9.0
+                } else { c.text(x, y, end - x - 90.0, w, plain(INK, 19u8)); x += wide + 5.5 }
+            }
+            c.hit(area(60.0, y - 18.0, end - 130.0, 36.0), .Do(.Search))
+        } else { c.box(area(7.0, y - 17.0, 5.0, 34.0), 2.5, GRAPE) }
+        c.button(s, .Close, end - 46.0, y, .Do(.Back))
     } else {
+        c.button(s, .Menu, 32.0, y, .Do(.Menu))
         let n = s.store.unread()
-        let x = SIDE
-        let tabs: [(str, Split, u64, f32); 3] = [("Important", Split.Important, n[0], 82.0), ("Newsletters", Split.Newsletters, n[1], 94.0), ("Other", Split.Other, n[2], 44.0)]
-        for t in tabs {
-            let (name, split, unread, wide) = t
+        let x: f32 = 70.5
+        for i in 0..s.prefs.splits.len() + 1 {
+            let split = i.to_u8()
+            let name = s.split_name(split)
+            // Tabs that do not fit are still there for the Tab key.
+            if x + measure(name, plain(INK, 19u8)) > end - 120.0 { break }
             let on = split == s.split
-            let runs: Vec<Run> = [Run { text: name.clone(), look: bold(if on { INK } else { FAINT }, 15u8) }]
-            if unread > 0 { runs.push(Run { text: "  ${unread}", look: bold(if on { SOFT } else { FAINT }, 12u8) }) }
-            c.items.push(.Text(Line { x, y: MID, w: wide + 40.0, right: false, runs }))
-            if on { c.spots.push(Spot { at: Area { x, y: MID + 14.0, w: 18.0, h: 2.0 }, round: 1.0, color: BLOOD }) }
-            c.hits.push(Hit { at: Area { x: x - 8.0, y: MID - 14.0, w: wide + 44.0, h: 30.0 }, tap: .Tab(split) })
-            x += wide + 50.0
+            let l = plain(if on { INK } else if s.hover == .Some(.Tab(split)) { 0x404040u32 } else { 0x777777u32 }, 19u8)
+            let wide = measure(name, l)
+            c.text(x, y, wide + 20.0, name, l)
+            let count: str = if n[i] > 0 { "${n[i]}" } else { "" }
+            let more = if n[i] > 0 { measure(count, plain(SOFT, 14u8)) + 7.0 } else { 0.0 }
+            c.text(x + wide + 7.0, y + 1.0, 60.0, count, plain(if on { SOFT } else { 0x777777u32 }, 14u8))
+            c.hit(area(x - 14.0, y - 18.0, wide + more + 28.0, 36.0), .Tab(split))
+            x += wide + more + 32.0
         }
+        c.button(s, .Compose, end - 84.0, y, .Do(.Compose))
+        c.button(s, .Search, end - 45.0, y, .Do(.Search))
     }
+    out.push(move c)
 }
 
 fn State.title(s: State, r: Row) -> str {
@@ -111,12 +152,62 @@ fn State.title(s: State, r: Row) -> str {
     if t.len == 0 { "(no subject)" } else { move t }
 }
 
-fn empty(mut c: Scene, s: State) {
+/// Where subjects start, from the left of the main part.
+fn State.subjects(s: State) -> f32 { 70.5 + std.num.min(std.num.max((s.edge() - RAIL) * 0.206, 150.0), 258.5) }
+
+fn rows(mut out: Vec<Scene>, s: State) {
+    if s.panel == .Search && !s.searching() { recents(mut out, s); return }
+    if s.view.len() == 0 { empty(mut out, s); return }
+    let w = s.edge() - RAIL
+    let first = (s.off / ROW).to_u64()
+    let end = std.num.min(s.view.len(), first + (s.list_height() / ROW).to_u64() + 2)
+    let sx = s.subjects()
+    for i in first..end {
+        let r = s.store.rows[s.view[i].to_u64()]
+        let c = tile(r.id | 1u64 << 63u32, area(RAIL, TOP + i.to_f32() * ROW - s.off, w, ROW), PAPER)
+        let y = ROW / 2.0
+        let on = i == s.cur && s.panel != .Search
+        let marked = has_id(s.marks, r.id)
+        if on || marked { c.box(area(7.0, 0.0, w - 15.0, ROW), 4.0, if marked { 0xEBE7FAu32 } else { PICK }) }
+        if on { c.box(area(7.0, 0.0, 10.0, ROW), 4.0, GRAPE); c.box(area(12.0, 0.0, 8.0, ROW), 0.0, if marked { 0xEBE7FAu32 } else { PICK }) }
+        c.hit(area(0.0, 0.0, w, ROW), .Row(i))
+        if marked { c.icon(.Check, 47.0, y, GRAPE) }
+        else if r.has(UNREAD) { c.spot(area(55.0, y - 4.0, 8.0, 8.0), 4.0, SKY) }
+        else if r.has(WOKE) || r.asleep() { c.spot(area(55.0, y - 4.0, 8.0, 8.0), 4.0, LILAC) }
+        else if r.has(STARRED) { c.items.push(.Icon(Mark { icon: .Star, x: 58.0, y, size: 13.0, color: 0x808080u32 })) }
+        let who: Vec<Run> = [run(s.store.name(r).to_owned(), semi(INK, 14u8))]
+        if r.count > 1u8 { who.push(run("  (${r.count})", plain(SOFT, 14u8))) }
+        c.runs(70.5, y, sx - 70.5 - 16.0, who)
+        let when = when_row(r.when(), s.now, s.zone, s.zone_at(r.when()))
+        let stop = w - 37.0 - if on { 104.0 } else { std.num.max(measure(when, plain(SOFT, 14u8)), 62.0) } - 24.0
+        c.runs(sx, y, stop - sx, [run(s.title(r), plain(INK, 14u8)), run("     ${s.store.snippet(r)}", plain(SOFT, 14u8))])
+        if on {
+            let tools: [(Icon, Act); 3] = [(Icon.Bolt, Act.Palette), (Icon.Clock, Act.Snooze), (Icon.Check, Act.Done)]
+            for k in 0..3 { c.button(s, tools[k].0, w - 45.0 - k.to_f32() * 38.5, y, .Do(tools[k].1)) }
+            // The icons are on top, so they are looked at before the row.
+            c.hits.reverse()
+        } else { c.end(w - 37.0, y, when, plain(SOFT, 14u8)) }
+        out.push(move c)
+    }
+}
+
+/// Words searched before, while nothing is typed yet.
+fn recents(mut out: Vec<Scene>, s: State) {
+    for i in 0..s.recent.len() {
+        let c = tile(300 + i, area(RAIL, TOP + 8.0 + i.to_f32() * ROW, s.edge() - RAIL, ROW), PAPER)
+        if s.hover == .Some(.Word(i)) { c.box(area(7.0, 0.0, c.at.w - 15.0, ROW), 4.0, PICK) }
+        c.text(70.5, ROW / 2.0, 500.0, s.recent[i], semi(INK, 14u8))
+        c.hit(area(0.0, 0.0, c.at.w, ROW), .Word(i))
+        out.push(move c)
+    }
+}
+
+fn empty(mut out: Vec<Scene>, s: State) {
     let (title, lines): (str, Vec<str>) = if s.store.rows.len() == 0 && s.sign_in != .No {
         match s.sign_in {
             .Client => ("One thing first", [
                 "BloodHuman talks straight to Gmail, so it uses a Google key of your own."
-                "Make a \"Desktop app\" OAuth client in Google Cloud and turn on the Gmail API."
+                "Make a \"Desktop app\" OAuth client in Google Cloud and turn on the Gmail and Calendar APIs."
                 "Save its JSON file as ~/.bloodhuman/client.json, then press Enter."
             ])
             .Browser => ("Waiting for Google", ["Finish signing in in your browser."])
@@ -124,121 +215,531 @@ fn empty(mut c: Scene, s: State) {
         }
     } else if s.searching() { ("Nothing here", ["Press Enter in the search to look through all of Gmail."]) }
     else if s.busy && s.store.rows.len() == 0 { ("Loading your mail", []) }
-    else { ("All clear", ["Nothing left in this split."]) }
-    let y = s.h * 0.4
-    c.text(s.margin(), y, s.column(), title, bold(INK, 22u8))
-    for l in lines { y += 26.0; c.text(s.margin(), y, s.column(), l, look(SOFT, 14u8)) }
+    else { ("You've hit zero", ["Nothing left in this tab."]) }
+    let w = s.edge() - RAIL
+    let c = tile(5, area(RAIL + 20.0, s.h * 0.42, w - 40.0, 150.0), PAPER)
+    let y: f32 = 20.0
+    let mid = c.at.w / 2.0
+    c.text(mid - measure(title, plain(INK, 24u8)) / 2.0, y, c.at.w, title, plain(INK, 24u8))
+    for l in lines { y += 28.0; c.text(std.num.max(mid - measure(l, plain(SOFT, 15u8)) / 2.0, 0.0), y, c.at.w, l, plain(SOFT, 15u8)) }
+    out.push(move c)
 }
 
-fn rows(mut c: Scene, s: State) {
-    let first = (s.off / ROW).to_u64()
-    let end = std.num.min(s.view.len(), first + (s.list_height() / ROW).to_u64() + 2)
-    for i in first..end {
-        let r = s.store.rows[s.view[i].to_u64()]
-        let top = TOP + i.to_f32() * ROW - s.off
-        let y = top + ROW / 2.0
-        let new = r.has(UNREAD)
-        c.hits.push(Hit { at: Area { x: 0.0, y: top, w: s.w, h: ROW }, tap: .Row(i) })
-        if i == s.cur {
-            c.items.push(.Box(Slab { at: Area { x: 0.0, y: top, w: s.w, h: ROW }, round: 0.0, gray: PICK }))
-            let from = std.num.max(top, TOP)
-            c.spots.push(Spot { at: Area { x: 0.0, y: from, w: 3.0, h: std.num.min(top + ROW, s.h - FOOT) - from }, round: 0.0, color: BLOOD })
-        }
-        if has_id(s.marks, r.id) { c.items.push(.Box(Slab { at: Area { x: 14.0, y: y - 4.0, w: 8.0, h: 8.0 }, round: 2.0, gray: INK })) }
-        else if new && y > TOP + 3.0 && y < s.h - FOOT - 3.0 { c.spots.push(Spot { at: Area { x: 15.0, y: y - 3.5, w: 7.0, h: 7.0 }, round: 3.5, color: BLOOD }) }
-        if r.has(STARRED) { c.end(s.w - 98.0, y, "★", look(INK, 12u8)) }
-        let main = if new { bold(INK, 13u8) } else { look(SOFT, 13u8) }
-        let who: Vec<Run> = [Run { text: s.store.name(r).to_owned(), look: main }]
-        if r.count > 1u8 { who.push(Run { text: "  ${r.count}", look: look(FAINT, 12u8) }) }
-        c.items.push(.Text(Line { x: 32.0, y, w: 180.0, right: false, runs: who }))
-        c.items.push(.Text(Line { x: 228.0, y, w: s.w - 228.0 - 120.0, right: false, runs: [
-            Run { text: s.title(r), look: main }, Run { text: "   ${s.store.snippet(r)}", look: look(FAINT, 13u8) }
-        ] }))
-        c.end(s.w - SIDE, y, when(r.when(), s.now, s.zone), look(if new { SOFT } else { FAINT }, 12u8))
-    }
-    // Cover the rows that are half scrolled away.
-    c.items.push(.Box(Slab { at: Area { x: 0.0, y: 0.0, w: s.w, h: TOP }, round: 0.0, gray: BG }))
-    c.items.push(.Box(Slab { at: Area { x: 0.0, y: s.h - FOOT, w: s.w, h: FOOT }, round: 0.0, gray: BG }))
-    if s.off > 0.0 { c.items.push(.Box(Slab { at: Area { x: 0.0, y: TOP - 1.0, w: s.w, h: 1.0 }, round: 0.0, gray: EDGE })) }
+/// The buttons of a letter, from the right.
+const TOOLS: [(Icon, Act); 3] = [(Icon.Forward, Act.Forward), (Icon.ReplyAll, Act.ReplyAll), (Icon.Reply, Act.Reply)]
+
+/// A stretch of the page an open thread or a new mail makes.
+@derive(Copy, Eq) pub enum Part { Folded(u64), Card, Head(u64), Body(u64), More(u64), Files(u64), Rule, Whom, To, Cc, Bcc, Subject, Write, Sign, Tail, Foot }
+@derive(Copy) pub struct Block { part: Part, y: f32, h: f32 }
+/// The number `State.tall` keeps the height of the draft under.
+pub const WRITE: u64 = 9999
+
+/// How high text `k` came out when it was set, or a first guess.
+fn State.height(s: State, k: u64) -> f32 {
+    for t in s.tall { if t.0 == k { return t.1 } }
+    if k == WRITE { 60.0 } else { 240.0 }
 }
 
-fn footer(mut c: Scene, s: State) {
-    let hints = match s.screen {
-        .Compose => "⌘↵ Send|Esc Close|⌘K Commands"
-        .Reader => "E Done|H Snooze|R Reply|J/K Next, previous|Esc Back|⌘K Commands"
-        .List => "E Done|H Snooze|↵ Open|C Compose|/ Search|⌘K Commands"
+/// The page from its top, and how high it is.
+pub fn State.page(s: State) -> (Vec<Block>, f32) {
+    let out: Vec<Block> = []
+    let y: f32 = 4.0
+    let fresh = s.screen == .Compose && !s.answering()
+    if fresh {
+        out.push(Block { part: .Card, y, h: 0.0 })
+        s.draft_blocks(mut out, mut y, true)
+        out[0].h = y - 4.0
+        return (move out, y + 80.0)
     }
-    let runs: Vec<Run> = []
-    for h in std.text.split(hints, "|") {
-        let cut = seek(h, " ") ?? 0
-        runs.push(Run { text: h[0..cut].clone(), look: bold(SOFT, 11u8) })
-        runs.push(Run { text: "${h[cut..h.len]}     ", look: look(FAINT, 11u8) })
-    }
-    let y = s.h - FOOT / 2.0
-    c.items.push(.Text(Line { x: SIDE, y, w: s.w * 0.6, right: false, runs }))
-    // Old mail stays on screen when Google ends the sign-in, so say that it has.
-    let out = s.sign_in is .Ask | .Client
-    let state: str = if s.trouble.len > 0 { s.trouble.clone() } else if out { "Signed out: press ⌘K, then Sign in to Google" }
-        else if s.busy { "Checking mail" } else if s.pending.len() > 0 { "${s.pending.len()} to send to Gmail" } else { s.me.clone() }
-    c.end(s.w - SIDE, y, state, look(if s.trouble.len > 0 || out { INK } else { FAINT }, 11u8))
-}
-
-const CHOICE: f32 = 34.0
-
-/// What floats above the window: the commands, the snooze times, or a short message.
-pub fn float(s: State) -> Option<Scene> {
-    if s.panel == .Palette {
-        let shown = s.orders()
-        let from = if s.pick >= 9 { s.pick - 8 } else { 0 }
-        let end = std.num.min(shown.len(), from + 9)
-        let c = panel(s, 520.0, 58.0 + (end - from).to_f32() * CHOICE)
-        for i in from..end {
-            let (_, name, key) = ORDERS[shown[i]]
-            choice(mut c, 50.0 + (i - from).to_f32() * CHOICE, i, i == s.pick, name, key)
-        }
-        return .Some(move c)
-    }
-    if s.panel == .Snooze {
-        let c = panel(s, 420.0, 48.0 + NAPS.len().to_f32() * CHOICE)
-        c.text(20.0, 22.0, 200.0, "Snooze until", bold(FAINT, 12u8))
-        for i in 0..NAPS.len() { choice(mut c, 40.0 + i.to_f32() * CHOICE, i, i == s.pick, NAPS[i], when_long(nap(i, s.now, s.zone), s.zone)) }
-        return .Some(move c)
-    }
-    let waiting = s.outbox is .Some(_) && s.toast.len == 0
-    let text: str = if waiting { "Sending in ${s.send_at.saturating_sub(s.now)} s" } else { s.toast.clone() }
-    if text.len == 0 { return .None }
-    let undo = (s.offer || waiting) && s.screen != .Compose
-    let w = std.num.min(std.num.max(text.len.to_f32() * 7.2 + if undo { 110.0 } else { 40.0 }, 200.0), s.w - 40.0)
-    let c = Scene { at: Area { x: (s.w - w) / 2.0, y: s.h - FOOT - 52.0, w, h: 38.0 }, bg: INK, round: 9.0 }
-    c.text(18.0, 19.0, w - if undo { 90.0 } else { 30.0 }, text, bold(24u8, 13u8))
-    if undo { c.end(w - 16.0, 19.0, "Undo  Z", bold(110u8, 13u8)); c.hits.push(Hit { at: Area { x: 0.0, y: 0.0, w, h: 38.0 }, tap: .Do(.Undo) }) }
-    .Some(move c)
-}
-
-fn panel(s: State, w: f32, h: f32) -> Scene { Scene { at: Area { x: (s.w - w) / 2.0, y: 110.0, w, h }, bg: PANEL, round: 12.0 } }
-
-fn choice(mut c: Scene, top: f32, i: u64, on: bool, name: str, note: str) {
-    let at = Area { x: 8.0, y: top, w: c.at.w - 16.0, h: CHOICE }
-    if on { c.items.push(.Box(Slab { at, round: 7.0, gray: EDGE })) }
-    c.text(20.0, top + CHOICE / 2.0, 260.0, name, look(if on { INK } else { SOFT }, 14u8))
-    c.end(c.at.w - 20.0, top + CHOICE / 2.0, note, look(FAINT, 12u8))
-    c.hits.push(Hit { at, tap: .Pick(i) })
-}
-
-/// The open thread as one text.
-pub fn letter(s: State) -> Vec<Run> {
-    let out: Vec<Run> = []
-    let .Some(o) = s.letters() else { return out }
-    let body = look(214u8, 14u8)
+    let .Some(o) = s.letters() else { return (move out, y) }
     let letters = s.opened[o].letters
     for i in 0..letters.len() {
         let l = letters[i]
-        out.push(Run { text: if l.mine { "Me" } else { l.from.clone() }, look: bold(INK, 14u8) })
-        out.push(Run { text: "   to ${l.to}   ${when_long(l.ts, s.zone)}${if l.files.len > 0 { "   files: " } else { "" }}${l.files}\n\n", look: look(FAINT, 12u8) })
-        push_links(mut out, l.text[0..if s.quotes { l.text.len } else { l.quote }].trim_end(), body)
-        if l.quote < l.text.len && !s.quotes { out.push(Run { text: "\n\nPress O to show the quoted text", look: look(FAINT, 12u8) }) }
-        out.push(Run { text: if i + 1 < letters.len() { "\n\n\n" } else { "\n" }, look: body })
+        let last = i + 1 == letters.len()
+        if !has_id(s.spread, i) { out.push(Block { part: .Folded(i), y, h: FOLD }); y += FOLD; continue }
+        let from = y
+        let card = out.len()
+        out.push(Block { part: .Card, y, h: 0.0 })
+        out.push(Block { part: .Head(i), y: y + 3.0, h: 48.0 })
+        y += 58.0
+        let h = s.height(i)
+        out.push(Block { part: .Body(i), y, h })
+        y += h
+        if l.quote < l.text.len && !s.quotes { out.push(Block { part: .More(i), y, h: 26.0 }); y += 26.0 }
+        if l.files.len() > 0 { let h = chips(names_of(l.files), s.card().w - 72.0).1; out.push(Block { part: .Files(i), y: y + 8.0, h }); y += h + 12.0 }
+        y += 18.0
+        if last && s.answering() { s.draft_blocks(mut out, mut y, false) } else { y += 8.0 }
+        out[card].h = y - from
+        y += 10.0
     }
+    (move out, y + 80.0)
+}
+
+fn State.draft_blocks(s: State, mut out: Vec<Block>, mut y: f32, fresh: bool) {
+    if !fresh {
+        out.push(Block { part: .Rule, y, h: 1.0 })
+        out.push(Block { part: .Whom, y: y + 1.0, h: 52.0 })
+        y += 53.0
+    }
+    if fresh || s.draft.wide {
+        out.push(Block { part: .To, y: y + 3.0, h: 40.0 })
+        y += 44.0
+        if s.draft.wide {
+            out.push(Block { part: .Cc, y, h: 40.0 })
+            out.push(Block { part: .Bcc, y: y + 40.0, h: 40.0 })
+            y += 80.0
+        }
+        out.push(Block { part: .Subject, y: y + 8.0, h: 44.0 })
+        y += 56.0
+    }
+    let h = std.num.max(s.height(WRITE), if fresh { 250.0 } else { 60.0 })
+    out.push(Block { part: .Write, y, h })
+    y += h
+    let sign = s.sign_lines()
+    if sign.len() > 0 { let h = sign.len().to_f32() * 21.0 + 14.0; out.push(Block { part: .Sign, y, h }); y += h }
+    if s.draft.tail.len > 0 { out.push(Block { part: .Tail, y, h: 28.0 }); y += 28.0 }
+    let along = s.draft.along()
+    if along.len() > 0 { let h = chips(along, s.card().w - 72.0).1; out.push(Block { part: .Files(WRITE), y: y + 6.0, h }); y += h + 10.0 }
+    if fresh { out.push(Block { part: .Rule, y: y + 8.0, h: 1.0 }); y += 9.0 }
+    out.push(Block { part: .Foot, y: y + 2.0, h: 62.0 })
+    y += 68.0
+}
+
+/// Where the text `k` of the page is in the window: all of it, on screen or not.
+pub fn State.text_place(s: State, k: u64) -> Option<Area> {
+    let (blocks, _) = s.page()
+    let col = s.column()
+    for b in blocks { if b.part == (if k == WRITE { Part.Write } else { Part.Body(k) }) { return .Some(area(col.x, s.top() + b.y - s.read_off, col.w, b.h)) } }
+    .None
+}
+/// The texts on the page: the open letters, and the draft.
+pub fn State.texts(s: State) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if s.screen is .Reader | .Compose {
+        let (blocks, _) = s.page()
+        for b in blocks { if b.part is .Body(i) { out.push(i) }; if b.part is .Write { out.push(WRITE) } }
+    }
+    out
+}
+
+fn thread(mut out: Vec<Scene>, s: State) {
+    let top = s.top()
+    let card = s.card()
+    if s.screen == .Reader && s.letters() is .None {
+        let why: str = if s.failed.len > 0 { s.failed.clone() } else if s.linked { "" } else { "You are offline, and this thread was not opened before." }
+        let c = tile(5, area(card.x, top + 20.0, card.w, 40.0), PAPER)
+        c.text(36.0, 20.0, card.w - 72.0, why, plain(SOFT, 15u8))
+        out.push(move c)
+        return
+    }
+    let (blocks, _) = s.page()
+    let w = card.w - 72.0
+    for n in 0..blocks.len() {
+        let b = blocks[n]
+        let y = top + b.y - s.read_off
+        if y > s.h || y + b.h < top { continue }
+        let mid = b.h / 2.0
+        let c = tile(400 + n, area(card.x + 20.0, y, card.w - 30.0, b.h), CARD)
+        let x: f32 = 16.0
+        let stop = x + w
+        match b.part {
+            .Card => {
+                c.at = area(card.x, y, card.w, b.h)
+                c.round = 4.0
+                c.shadow = true
+                if s.screen == .Reader && blocks.len() > n + 1 { if blocks[n + 1].part == Part.Head(s.at_letter) { c.spot(area(0.0, 0.0, 5.0, b.h), 2.5, GRAPE) } }
+            }
+            .Folded(i) => {
+                let l = s.letter(i)
+                let ink = if s.hover == .Some(.Letter(i)) { INK } else { 0x6C6C6Cu32 }
+                let who: str = if l.mine { "Me" } else { l.from.clone() }
+                let wide = measure(who, semi(ink, 15u8))
+                c.text(x, mid, 260.0, who, semi(ink, 15u8))
+                let when = when_row(l.ts, s.now, s.zone, s.zone_at(l.ts))
+                let from = std.num.min(wide, 260.0) + 22.0
+                c.text(x + from, mid, w - from - 90.0, one_line(clip(bare(clip(l.text, 1500)), 300)), plain(ink, 15u8))
+                c.end(stop, mid, when, plain(SOFT, 13u8))
+                c.hit(area(0.0, 0.0, card.w, b.h), .Letter(i))
+                if s.at_letter == i { c.spot(area(-20.0, 10.0, 4.0, b.h - 20.0), 2.0, GRAPE) }
+            }
+            .Head(i) => {
+                let l = s.letter(i)
+                c.runs(x, 21.0, w - 230.0, [run(if l.mine { "Me" } else { l.from.clone() }, semi(INK, 15u8)), run(" to ${short_names(l.to, l.cc, s.me)}", semi(INK, 15u8))])
+                let when = when_row(l.ts, s.now, s.zone, s.zone_at(l.ts))
+                c.end(stop, 21.0, when, plain(SOFT, 13u8))
+                c.hit(area(0.0, 0.0, w - 200.0, 44.0), .Letter(i))
+                let ex = stop - measure(when, plain(SOFT, 13u8)) - 26.0
+                for k in 0..3 { c.button(s, TOOLS[k].0, ex - k.to_f32() * 37.0, 21.0, .Answer(i * 3 + k)) }
+            }
+            .Body(_) | .Write => continue
+            .More(_) | .Tail => {
+                c.at.w = 60.0
+                let tap: Tap = .Do(.Quotes)
+                for k in 0..3 { c.box(area(x + 1.0 + k.to_f32() * 5.5, 12.0, 3.0, 3.0), 1.5, if s.hover == .Some(tap) { INK } else { 0xAAAAAAu32 }) }
+                c.hit(area(0.0, 0.0, 60.0, b.h), tap)
+            }
+            .Files(i) => {
+                let files = if i == WRITE { s.draft.along() } else { names_of(s.letter(i).files) }
+                let (places, _) = chips(files, w)
+                for k in 0..files.len() {
+                    let ext = extension(files[k])
+                    let (fx, fy, wide) = (x + places[k].x, places[k].y, places[k].w)
+                    let tap: Tap = if i == WRITE { .Drop(k) } else { .File(i * 100 + k) }
+                    c.box(area(fx, fy + 1.0, wide, 40.0), 5.0, if s.hover == .Some(tap) { 0xE6E5DFu32 } else { 0xF1F0EBu32 })
+                    let badge = measure(ext, semi(INK, 12u8)) + 14.0
+                    c.box(area(fx + 8.0, fy + 8.0, badge, 26.0), 3.0, CARD)
+                    c.text(fx + 15.0, fy + 21.0, badge, ext, semi(0xDB7F7Bu32, 12u8))
+                    c.text(fx + badge + 18.0, fy + 21.0, wide - badge - 26.0, files[k], plain(INK, 14u8))
+                    c.hit(area(fx, fy, wide, 42.0), tap)
+                }
+            }
+            .Rule => c.box(area(x, 0.0, w, 1.0), 0.0, 0xE8E8E8u32)
+            .Whom => {
+                c.runs(x, 27.0, w - 60.0, [run("Draft", semi(LEAF, 15u8)), run(" to ${short_names(s.draft.to, s.draft.cc, "")}", semi(0x303030u32, 15u8))])
+                c.hit(area(0.0, 0.0, w, b.h), .Do(.Whom))
+            }
+            .To => { c.text(x, mid, 60.0, "To", semi(INK, 14u8)); if !s.draft.wide { c.button(s, .Down, stop - 10.0, mid, .Do(.Whom)) } }
+            .Cc => c.text(x, mid, 60.0, "Cc", semi(INK, 14u8))
+            .Bcc => c.text(x, mid, 60.0, "Bcc", semi(INK, 14u8))
+            .Subject => {}
+            .Sign => { let lines = s.sign_lines(); for k in 0..lines.len() { c.text(x, 14.0 + k.to_f32() * 21.0, w, lines[k], plain(0x808080u32, 14u8)) } }
+            .Foot => {
+                let on = s.hover == .Some(.Do(.Send))
+                c.text(x, mid, 60.0, "Send", semi(if on { GRAPE } else { INK }, 14u8))
+                let end: f32 = 50.0
+                if s.draft.thread != 0 {
+                    c.text(x + 38.0, mid, 20.0, "+", semi(INK, 11u8))
+                    c.icon(.Check, x + 58.0, mid, GRAPE)
+                    end = 78.0
+                }
+                c.hit(area(0.0, 4.0, x + 36.0, b.h - 8.0), .Do(.Send))
+                if end > 50.0 { c.hit(area(x + 37.0, 4.0, 36.0, b.h - 8.0), .Do(.SendDone)) }
+                c.button(s, .Bin, stop - 10.0, mid - 2.0, .Do(.Discard))
+                c.button(s, .Clip, stop - 58.0, mid - 2.0, .Do(.Attach))
+            }
+        }
+        out.push(move c)
+    }
+}
+
+/// The signature that goes under the draft, as far as it is shown.
+fn State.sign_lines(s: State) -> Vec<str> {
+    let out: Vec<str> = []
+    if !s.prefs.sign || s.prefs.signature.len == 0 { return out }
+    for l in std.text.split(s.sign_text(), "\n") { if l.trim().len > 0 && out.len() < 6 { out.push(l.trim().clone()) } }
+    // Only a picture.
+    if out.len() == 0 { out.push("Your Gmail signature") }
+    out
+}
+fn State.letter(s: State, i: u64) -> view Letter { let o = s.letters() ?? 0; s.opened[o].letters[i] }
+fn names_of(files: Vec<File>) -> Vec<str> { let out: Vec<str> = []; for f in files { out.push(f.name.clone()) }; out }
+fn Draft.along(d: Draft) -> Vec<str> { let out: Vec<str> = []; for f in d.files { out.push(base_name(f)) }; for c in d.carry { out.push(c.file.name.clone()) }; out }
+/// Where each file's label goes, in rows no wider than `w`, and how high they are together.
+fn chips(names: Vec<str>, w: f32) -> (Vec<Area>, f32) {
+    let out: Vec<Area> = []
+    let x: f32 = 0.0
+    let y: f32 = 0.0
+    for n in names {
+        let wide = std.num.min(measure(n, plain(INK, 14u8)) + measure(extension(n), semi(INK, 12u8)) + 48.0, 300.0)
+        if x > 0.0 && x + wide > w { x = 0.0; y += 48.0 }
+        out.push(area(x, y, wide, 42.0))
+        x += wide + 10.0
+    }
+    (move out, y + 44.0)
+}
+/// What kind of file it is, from its name.
+fn extension(name: str) -> str {
+    let at = name.len
+    let b = std.bytes.of_str(name)
+    while at > 0 && b[at - 1] != '.' { at -= 1 }
+    if at == 0 || name.len - at > 5 { return "FILE" }
+    let out: Vec<u8> = []
+    for c in b[at..name.len] { out.push(if c >= 'a' && c <= 'z' { c - 32u8 } else { c }) }
+    std.text.from_utf8_lossy(out)
+}
+
+/// The first names of everyone a mail goes to: `Ann`, `Ann & Bo`, `Ann, Bo & Cy`.
+fn short_names(to: str, cc: str, me: str) -> str {
+    let names: Vec<str> = []
+    for part in split_list("${to},${cc}") {
+        if part.trim().len == 0 { continue }
+        let full = name_of(part)
+        let mail = small(address_of(part))
+        if me.len > 0 && mail == small(me) { names.push("me"); continue }
+        names.push(if full.contains("@") { mail } else if seek(full, " ") is .Some(i) { full[0..i].clone() } else { full })
+    }
+    let out: str = ""
+    let n = names.len()
+    for i in 0..std.num.min(n, 4) {
+        if i > 0 { out.push(if i + 1 == n { " & " } else { ", " }) }
+        out.push(names[i])
+    }
+    if n > 4 { out.push(" & ${n - 4} more") }
+    if n == 0 { out.push("…") }
+    out
+}
+
+/// The panel on the right: who the thread is with and what else they wrote, or help with searching.
+fn side(mut out: Vec<Scene>, s: State) {
+    let w = s.side()
+    if w == 0.0 { return }
+    let x = s.w - w
+    let base = tile(200, area(x, STRIP, w, s.h - STRIP), CREAM)
+    base.spot(area(0.0, 0.0, 1.0, s.h), 0.0, RIM)
+    out.push(move base)
+    let id: u64 = 201
+    let bit = area(x + 30.0, 0.0, w - 36.0, 22.0)
+    if s.panel == .Search || s.searching() {
+        side_line(mut out, mut id, bit, MID, [run("Tips", plain(INK, 19u8))], .None)
+        let y: f32 = 155.0
+        for t in TIPS {
+            if y > s.h - 70.0 { break }
+            let c = tile(id, area(bit.x, y - 11.0, bit.w, 22.0), CREAM)
+            id += 1
+            c.text(7.0, 11.0, 160.0, t.0, semi(SOFT, 14u8))
+            c.text(7.0 + std.num.min(171.0, bit.w * 0.45), 11.0, bit.w * 0.5, t.1, plain(SOFT, 14u8))
+            out.push(move c)
+            y += 38.4
+        }
+    } else if s.current() is .Some(r) {
+        let name = s.store.name(r).to_owned()
+        side_line(mut out, mut id, bit, MID, [run(name, plain(INK, 19u8))], .None)
+        let c = tile(id, area(bit.x, 138.0, 80.0, 72.0), CREAM)
+        id += 1
+        c.box(area(7.0, 2.0, 67.0, 67.0), 33.5, 0xDFE2E7u32)
+        let first = clip(name, char_end(std.bytes.of_str("${name} "), 0)).to_owned()
+        c.text(7.0 + 33.5 - measure(first, plain(WHITE, 28u8)) / 2.0, 36.0, 60.0, first, plain(WHITE, 28u8))
+        out.push(move c)
+        side_line(mut out, mut id, area(bit.x + 83.0, 0.0, bit.w - 83.0, 22.0), 156.0, [run(s.store.email(r).to_owned(), semi(INK, 14u8))], .None)
+        side_line(mut out, mut id, bit, 254.0, [run("Mail", semi(SOFT, 14u8))], .None)
+        let y: f32 = 288.0
+        for o in s.store.rows {
+            if y > s.h - 90.0 || y > 560.0 { break }
+            if o.id == r.id || o.email != r.email || s.store.email(o) != s.store.email(r) { continue }
+            let ink = if s.hover == .Some(.Thread(o.id)) { INK } else { SOFT }
+            side_line(mut out, mut id, bit, y, [run(s.title(o), plain(ink, 14u8)), run("   ${when_row(o.when(), s.now, s.zone, s.zone_at(o.when()))}", plain(FAINT, 12u8))], .Some(.Thread(o.id)))
+            y += 30.0
+        }
+        if y == 288.0 { side_line(mut out, mut id, bit, y, [run("Nothing else yet", plain(FAINT, 14u8))], .None) }
+    }
+    let state: str = if s.pending.len() > 0 && !s.linked { "${s.pending.len()} changes waiting" } else if s.busy { "Checking mail" } else { s.me.clone() }
+    side_line(mut out, mut id, bit, s.h - 32.0, [run(state, semi(INK, 14u8))], if s.pair { .Some(.Do(.Swap)) } else { .None })
+}
+
+fn side_line(mut out: Vec<Scene>, mut id: u64, at: Area, y: f32, move runs: Vec<Run>, tap: Option<Tap>) {
+    let h = if runs[0].look.size > 16u8 { 28.0 } else { 22.0 }
+    let c = tile(id, area(at.x, y - h / 2.0, at.w, h), CREAM)
+    id += 1
+    c.runs(7.0, h / 2.0, at.w - 20.0, runs)
+    if tap is .Some(t) { c.hit(area(0.0, 0.0, at.w, h), t) }
+    out.push(move c)
+}
+
+const TIPS: [(str, str); 14] = [
+    ("from:nicole", "from Nicole"), ("to:roman", "to Roman"), ("\"see you\"", "contains \"see you\""), ("has:attachment", "with attachments")
+    ("subject:lunch", "subject contains \"lunch\""), ("in:sent", "in Sent"), ("in:inbox", "in the Inbox"), ("-in:inbox", "not in the Inbox"), ("is:unread", "unread")
+    ("is:starred", "starred"), ("before:2026/06/01", "before June 2026"), ("after:2026/06/01", "June 2026 or later"), ("older_than:3d", "more than 3 days ago"), ("newer_than:1m", "1 month ago or later")
+]
+
+/// What floats above the window, back to front.
+pub fn float(s: State) -> Vec<Scene> {
+    let out: Vec<Scene> = []
+    if s.panel == .Menu { menu(mut out, s) }
+    match s.panel { .Palette | .Snooze => palette(mut out, s), .Event => event_card(mut out, s), .Settings => settings(mut out, s), _ => {} }
+    toast(mut out, s)
+    if s.panel is .None | .Menu { tip(mut out, s) }
+    if s.dark { darken(mut out) }
+    out
+}
+
+/// What the menu on the left goes to.
+pub const MENU: [(str, Act); 8] = [
+    ("Inbox", Act.Inbox), ("Starred", Act.OnlyStarred), ("Drafts", Act.AllDrafts), ("Sent", Act.AllSent), ("Done", Act.AllDone), ("Reminders", Act.Reminders), ("Spam", Act.AllSpam), ("Trash", Act.AllTrash)
+]
+
+fn menu(mut out: Vec<Scene>, s: State) {
+    let w = std.num.min(499.0, s.w - RAIL - 60.0)
+    let back = tile(500, area(RAIL, STRIP, w, s.h - STRIP), PAPER)
+    back.shadow = true
+    out.push(move back)
+    let c = tile(501, area(RAIL, STRIP, w, s.h - STRIP), PAPER)
+    c.box(area(63.0, 34.0, 38.0, 38.0), 19.0, 0xDFE2E7u32)
+    let first = clip(s.me, 1).to_owned()
+    c.text(82.0 - measure(first, plain(WHITE, 18u8)) / 2.0, 53.0, 30.0, first, plain(WHITE, 18u8))
+    c.text(118.0, 53.0, w - 150.0, if s.me.len > 0 { s.me.clone() } else { "Not signed in" }, semi(INK, 14u8))
+    if s.pair { c.end(w - 36.0, 53.0, "Switch account", plain(SOFT, 14u8)); c.hit(area(0.0, 26.0, w, 54.0), .Do(.Swap)) }
+    let y: f32 = 115.5
+    let n = s.store.unread()
+    for i in 0..MENU.len() {
+        let on = s.pick == i
+        if on { c.box(area(7.0, y - 21.5, w - 14.0, ROW), 4.0, 0xF6F6F6u32); c.spot(area(7.0, y - 21.5, 5.0, ROW), 2.5, GRAPE) }
+        c.text(63.0, y, 200.0, MENU[i].0, semi(INK, 14u8))
+        if i == 0 { let names: str = "Important"; for p in s.prefs.splits { names.push(" · ${p.name}") }; c.text(114.0, y, w - 190.0, names, plain(INK, 14u8)); if n[0] > 0 { c.end(w - 36.0, y, "${n[0]}", plain(SOFT, 14u8)) } }
+        c.hit(area(0.0, y - 21.5, w, ROW), .Menu(i))
+        y += ROW
+    }
+    if s.labels.len() > 0 {
+        y += 4.0
+        c.box(area(63.0, y - 16.0, w - 100.0, 1.0), 0.0, HAIR)
+        y += 8.0
+        for i in 0..s.labels.len() {
+            if y > s.h - STRIP - 30.0 { break }
+            let k = MENU.len() + i
+            if s.pick == k { c.box(area(7.0, y - 21.5, w - 14.0, ROW), 4.0, 0xF6F6F6u32); c.spot(area(7.0, y - 21.5, 5.0, ROW), 2.5, GRAPE) }
+            c.text(63.0, y, w - 120.0, s.labels[i], semi(INK, 14u8))
+            c.hit(area(0.0, y - 21.5, w, ROW), .Menu(k))
+            y += ROW
+        }
+    }
+    out.push(move c)
+}
+
+const CHOICE: f32 = 62.5
+const SHOWN: u64 = 4
+
+/// Where the commands sit.
+pub fn State.board(s: State) -> Area {
+    let w = std.num.min(817.0, s.w - 60.0)
+    let h = std.num.min(452.0, s.h - 90.0)
+    area((s.w - w) / 2.0, std.num.max(std.num.min(s.h * 0.3, s.h - h - 30.0), 50.0), w, h)
+}
+
+fn palette(mut out: Vec<Scene>, s: State) {
+    let at = s.board()
+    let snooze = s.panel == .Snooze
+    let back = tile(510, at, COAL)
+    back.round = 12.0
+    back.shadow = true
+    out.push(move back)
+    let c = tile(511, at, COAL)
+    c.round = 12.0
+    c.icon(if snooze { .Clock } else { .Bolt }, 55.0, 33.0, ASH)
+    c.text(83.0, 33.0, 300.0, if snooze { "Remind me" } else { "BloodHuman Command" }, plain(0xBFBEBEu32, 16u8))
+    c.box(area(44.0, 61.0, at.w - 88.0, 1.0), 0.0, 0x3A3937u32)
+    c.spot(area(0.0, 92.0, 4.0, 38.0), 0.0, 0xB9A2F0u32)
+    let naps = if snooze { s.naps() } else { [] }
+    let shown = if snooze { [] } else { s.orders() }
+    let n = if snooze { naps.len() } else { shown.len() }
+    let from = if s.pick >= SHOWN { s.pick + 1 - SHOWN } else { 0 }
+    for i in from..n {
+        let y = 196.0 + (i - from).to_f32() * CHOICE
+        if y > at.h + 20.0 { break }
+        let on = i == s.pick
+        let row = area(0.0, y - CHOICE / 2.0, at.w, CHOICE)
+        if on { c.box(area(0.0, y - 36.0, at.w, 72.5), 0.0, COAL_PICK) }
+        let l = mono(if on { 0xF2F0EFu32 } else { ASH }, 16u8)
+        if snooze {
+            c.text(44.0, y, at.w * 0.5, naps[i].0, l)
+            c.end(at.w - 44.0, y, naps[i].2, mono(l.color, 14u8))
+        } else {
+            let (_, name, key, icon) = ORDERS[shown[i]]
+            c.icon(icon, 55.0, y, l.color)
+            c.text(83.0, y, at.w * 0.6, name, l)
+            let x = at.w - 44.0
+            let keys: Vec<str> = []
+            for k in std.text.split(key, " ") { if k.len > 0 { keys.push(k.clone()) } }
+            for k in 0..keys.len() { x -= c.keycap(x, y, keys[keys.len() - 1 - k], 14u8) + 5.0 }
+        }
+        c.hit(row, .Pick(i))
+    }
+    if n == 0 { c.text(83.0, 196.0, 400.0, if snooze { "No such time" } else { "No such command" }, mono(ASH, 16u8)) }
+    out.push(move c)
+}
+
+fn toast(mut out: Vec<Scene>, s: State) {
+    let waiting = s.outbox is .Some(_) && s.toast.len == 0
+    let text: str = if waiting { "Sending in ${s.send_at.saturating_sub(s.now)}" } else { s.toast.clone() }
+    if text.len > 0 {
+        let undo = (s.offer || waiting) && s.screen != .Compose
+        let wide = std.num.min(measure(text, plain(INK, 14u8)), s.w - RAIL - 200.0)
+        let w = std.num.max(wide + if undo { 140.0 } else { 76.0 }, 200.0)
+        let at = area(87.0, s.h - 96.0, w, 57.0)
+        let back = tile(520, at, CARD)
+        back.round = 4.0
+        back.shadow = true
+        out.push(move back)
+        let c = tile(521, at, CARD)
+        c.round = 4.0
+        c.spot(area(0.0, 0.0, 4.0, 57.0), 0.0, 0x5C95CAu32)
+        c.text(36.0, 28.5, w - 60.0, text, plain(INK, 14u8))
+        if undo {
+            c.end(w - 48.0, 28.5, "Undo", plain(LINKED, 14u8))
+            c.hit(area(w - 92.0, 6.0, 50.0, 45.0), .Do(.Undo))
+        }
+        c.items.push(.Icon(Mark { icon: .Close, x: w - 26.0, y: 28.5, size: 15.0, color: 0xA8A8A8u32 }))
+        c.hit(area(w - 42.0, 6.0, 40.0, 45.0), .Do(.Hush))
+        out.push(move c)
+    }
+    // After a click, say which key would have done it.
+    if s.hint is .Some(a) {
+        let (_, key) = about(.Do(a))
+        if key.len == 0 { return }
+        let caps = 0.0
+        for k in std.text.split(key, " ") { caps += std.num.max(measure(k, plain(WHITE, 13u8)) + 12.0, 22.0) + 4.0 }
+        let first = measure("Next time, hit", semi(WHITE, 13u8))
+        let w = 13.0 + first + 7.0 + caps + 8.0
+        let c = tile(530, area((s.w - w) / 2.0, s.h - 67.0, w, 35.0), 0x3F3E3Du32)
+        c.round = 4.0
+        c.text(13.0, 17.5, 200.0, "Next time, hit", semi(WHITE, 13u8))
+        let x = 13.0 + first + 7.0
+        for k in std.text.split(key, " ") { x += std.num.max(measure(k, plain(WHITE, 13u8)) + 12.0, 22.0); let _ = c.keycap(x, 17.5, k, 13u8); x += 4.0 }
+        out.push(move c)
+    }
+}
+
+/// The words and the key for a thing under the mouse.
+fn about(t: Tap) -> (str, str) {
+    match t {
+        .Tab(n) => (if n == IMPORTANT { "What no other tab takes" } else { "Next tab" }, "tab")
+        .Answer(n) => about(.Do(TOOLS[n % 3].1))
+        .Drop(_) => ("Remove", "")
+        .File(_) => ("Open", "")
+        .Do(a) => {
+            match a { .Menu => return ("Menu", ""), .Mail => return ("Mail", "1"), .Week => return ("Calendar", "2"), .Down => return ("Next", "J"), .Up => return ("Previous", "K"), .Back => return ("Back", "Esc"), .Palette => return ("Command", "⌘ K"), _ => {} }
+            for o in ORDERS { if o.0 == a { return (o.1.clone(), o.2.clone()) } }
+            ("", "")
+        }
+        _ => ("", "")
+    }
+}
+
+fn tip(mut out: Vec<Scene>, s: State) {
+    if !s.tip { return }
+    let .Some(t) = s.hover else { return }
+    let (words, key) = about(t)
+    if words.len == 0 { return }
+    let .Some(at) = s.find_hit(t) else { return }
+    let l = semi(WHITE, 14u8)
+    let caps = 0.0
+    for k in std.text.split(key, " ") { if k.len > 0 { caps += std.num.max(measure(k, plain(WHITE, 13u8)) + 12.0, 22.0) + 4.0 } }
+    let w = measure(words, l) + 18.0 + if caps > 0.0 { caps + 8.0 } else { 0.0 }
+    let beside = at.x < RAIL
+    let x = if beside { RAIL + 4.0 } else { std.num.min(std.num.max(at.x + at.w / 2.0 - w / 2.0, 8.0), s.w - w - 8.0) }
+    let below = at.y + at.h + 6.0
+    let y = if beside { at.y + at.h / 2.0 - 18.0 } else if below + 40.0 > s.h { at.y - 42.0 } else { below }
+    let c = tile(540, area(x, y, w, 36.0), SLATE)
+    c.round = 5.0
+    c.text(9.0, 18.0, w, words, l)
+    let kx = 9.0 + measure(words, l) + 10.0
+    for k in std.text.split(key, " ") { if k.len > 0 { kx += std.num.max(measure(k, plain(WHITE, 13u8)) + 12.0, 22.0); let _ = c.keycap(kx, 18.0, k, 13u8); kx += 4.0 } }
+    out.push(move c)
+}
+
+/// Where on screen `t` is.
+fn State.find_hit(s: State, t: Tap) -> Option<Area> {
+    for over in [true, false] {
+        let all = if over && s.panel == .None { continue } else if over { let m: Vec<Scene> = []; menu(mut m, s); move m } else { draw(s) }
+        for c in all { for h in c.hits { if h.tap == t { return .Some(area(c.at.x + h.at.x, c.at.y + h.at.y, h.at.w, h.at.h)) } } }
+    }
+    .None
+}
+
+/// Letter `i` of the open thread as text.
+pub fn body(s: State, i: u64) -> Vec<Run> {
+    let out: Vec<Run> = []
+    let l = s.letter(i)
+    push_links(mut out, l.text[0..if s.quotes { l.text.len } else { l.quote }].trim_end(), plain(0x222222u32, 16u8))
+    if s.dark { for i in 0..out.len() { out[i].look.color = night(out[i].look.color) } }
     out
 }
 
@@ -249,6 +750,19 @@ fn one_of(c: u8, set: [u8]) -> bool {
 
 /// `t` with its web addresses set apart, so they can be clicked.
 fn push_links(mut out: Vec<Run>, t: str, body: Look) {
+    // First the links that came with words of their own.
+    if seek(t, "\u{2}") is .Some(a) {
+        let before: str = t[0..a].clone()
+        push_links(mut out, before, body)
+        let z = if seek(t[a..t.len], "\u{4}") is .Some(e) { a + e } else { t.len }
+        if seek(t[a..z], "\u{3}") is .Some(m) {
+            let words = t[a + m + 1..z]
+            if words.trim().len > 0 { out.push(Run { text: words.clone(), look: Look { color: LINKED, size: body.size, link: true }, to: t[a + 1..a + m].clone() }) }
+        }
+        let after: str = t[std.num.min(z + 1, t.len)..t.len].clone()
+        push_links(mut out, after, body)
+        return
+    }
     let from: u64 = 0
     let next: u64 = 0
     let b = std.bytes.of_str(t)
@@ -261,79 +775,31 @@ fn push_links(mut out: Vec<Run>, t: str, body: Look) {
         while end < b.len() && b[end] > 32u8 && !one_of(b[end], b"<>\")]") { end += 1 }
         while end > at && one_of(b[end - 1], b".,;:!?") { end -= 1 }
         if at > from { out.push(Run { text: t[from..at].clone(), look: body }) }
-        out.push(Run { text: t[at..end].clone(), look: Look { gray: INK, size: 14u8, link: true } })
+        out.push(Run { text: t[at..end].clone(), look: Look { color: LINKED, size: body.size, link: true } })
         from = end
         next = end
     }
     if from < b.len() { out.push(Run { text: t[from..t.len].clone(), look: body }) }
 }
 
-// Keys. The numbers are the ones macOS gives keys that have no letter.
-pub const ESC: u32 = 27u32
-pub const ENTER: u32 = 13u32
-pub const UP: u32 = 0xF700u32
-pub const DOWN: u32 = 0xF701u32
-const PAGE_UP: u32 = 0xF72Cu32
-const PAGE_DOWN: u32 = 0xF72Du32
-const HOME: u32 = 0xF729u32
-const END: u32 = 0xF72Bu32
-
-const KEYS: [(u32, Act); 33] = [
-    ('j', .Down), ('k', .Up), ('g', .Top), ('G', .Bottom), ('o', .Quotes), ('e', .Done), ('h', .Snooze), ('s', .Star), ('u', .Read), ('x', .Mark)
-    ('z', .Undo), ('/', .Search), ('c', .Compose), ('r', .Reply), ('a', .ReplyAll), ('f', .Forward), ('b', .Browser), ('#', .Trash), ('?', .Palette)
-    (DOWN, .Down), (UP, .Up), (' ', .PageDown), (PAGE_DOWN, .PageDown), (PAGE_UP, .PageUp), (HOME, .Top), (END, .Bottom), (9u32, .NextSplit), (0x19u32, .PrevSplit)
-    ('J', .Down), ('K', .Up), ('E', .Done), ('R', .Reply), (127u32, .Trash)
-]
-
-/// What a key press is for.
-pub enum Press { Do(Msg), Type, Nothing }
-
-/// `ch` is the key with Shift applied. `other` means Control or Option was down.
-pub fn press(s: State, ch: u32, cmd: bool, shift: bool, other: bool) -> Press {
-    let ch = if ch == 3u32 || ch == 10u32 { ENTER } else { ch }
-    if cmd {
-        return match ch {
-            'k' => .Do(.Do(.Palette)), 'q' | 'w' => .Do(.Do(.Quit)), 'r' => .Do(.Do(.Refresh))
-            'z' if s.panel != .Palette && s.panel != .Search && s.screen != .Compose => .Do(.Do(.Undo))
-            ENTER if s.screen == .Compose && s.panel == .None => .Do(.Do(.Send))
-            _ => .Type
-        }
+/// Where the text field `f` sits in the window. `.None` when its place is scrolled away.
+pub fn State.place(s: State, f: Field) -> Option<Area> {
+    match f {
+        .Search => return .Some(area(RAIL + 68.5, MID - 11.0, s.edge() - RAIL - 160.0, 28.0))
+        .Order => { let b = s.board(); return .Some(area(b.x + 42.0, b.y + 98.0, b.w - 90.0, 32.0)) }
+        .Body => return .None
+        .Title | .Guests | .When | .Where | .Notes => return s.event_place(f)
+        .SplitName | .SplitRule => return s.split_place(f)
+        _ => {}
     }
-    if ch == ESC { return .Do(.Do(.Back)) }
-    if s.panel != .None {
-        match ch {
-            ENTER => return .Do(.Pick(.None))
-            DOWN | UP => return if s.panel == .Search { .Do(.Do(if ch == DOWN { .Down } else { .Up })) } else { .Do(.PanelMove(ch == DOWN)) }
-            _ => {}
-        }
-        if s.panel != .Snooze { return .Type }
-        if ch == 'j' || ch == 'k' { return .Do(.PanelMove(ch == 'j')) }
-        if ch >= '1' && ch < '1' + NAPS.len().to_u32() { return .Do(.Pick(.Some((ch - '1').to_u64()))) }
-        return .Nothing
-    }
-    if s.screen == .Compose || other { return .Type }
-    if ch == ENTER { return .Do(.Do(if s.sign_in is .Ask | .Client && s.store.rows.len() == 0 { .SignIn } else { .Open })) }
-    if ch == ' ' && shift { return .Do(.Do(.PageUp)) }
-    for k in KEYS { if k.0 == ch { return .Do(.Do(k.1)) } }
-    .Nothing
-}
-
-/// What a click at `x`, `y` means. `.None` leaves it to the Mac's own controls.
-pub fn click(s: State, x: f32, y: f32) -> Option<Msg> {
-    if float(s) is .Some(c) {
-        if c.at.holds(x, y) { return c.hit(x - c.at.x, y - c.at.y) }
-    }
-    if s.panel is .Palette | .Snooze { return .Some(.Do(.Back)) }
-    if s.screen == .List && y >= s.h - FOOT { return .None }
-    let c = draw(s)
-    c.hit(x, y)
-}
-
-fn Scene.hit(c: Scene, x: f32, y: f32) -> Option<Msg> {
-    for h in c.hits {
-        if h.at.holds(x, y) && (h.tap is .Row(_) == false || y >= TOP) {
-            return .Some(match h.tap { .Row(n) => .Row(n), .Tab(t) => .Tab(t), .Do(a) => .Do(a), .Pick(n) => .Pick(.Some(n)) })
-        }
+    let want: Part = match f { .Cc => .Cc, .Bcc => .Bcc, .Subject => .Subject, _ => .To }
+    let (blocks, _) = s.page()
+    let col = s.column()
+    for b in blocks {
+        if b.part != want { continue }
+        let y = s.top() + b.y + b.h / 2.0 - s.read_off - 10.0
+        if y < s.top() - 4.0 { return .None }
+        return .Some(if f == .Subject { area(col.x - 2.0, y, col.w, 20.0) } else { area(col.x + 64.0, y + 1.0, col.w - 100.0, 20.0) })
     }
     .None
 }

@@ -2,19 +2,19 @@
 namespace bloodhuman
 
 @derive(Copy, Eq, Show)
-pub enum Kind { Archive, Unarchive, Trash, Untrash, Read, Unread, Star, Unstar }
+pub enum Kind { Archive, Unarchive, Trash, Untrash, Read, Unread, Star, Unstar, Spam, NotSpam }
 
 @derive(Copy, Eq, Show)
 pub struct Op { id: u64, kind: Kind }
 
 fn Kind.code(k: Kind) -> u8 {
-    match k { .Archive => 0u8, .Unarchive => 1u8, .Trash => 2u8, .Untrash => 3u8, .Read => 4u8, .Unread => 5u8, .Star => 6u8, .Unstar => 7u8 }
+    match k { .Archive => 0u8, .Unarchive => 1u8, .Trash => 2u8, .Untrash => 3u8, .Read => 4u8, .Unread => 5u8, .Star => 6u8, .Unstar => 7u8, .Spam => 8u8, .NotSpam => 9u8 }
 }
 
 fn Kind.from_code(c: u8) -> Option<Kind> {
     match c {
         0u8 => .Some(.Archive), 1u8 => .Some(.Unarchive), 2u8 => .Some(.Trash), 3u8 => .Some(.Untrash)
-        4u8 => .Some(.Read), 5u8 => .Some(.Unread), 6u8 => .Some(.Star), 7u8 => .Some(.Unstar)
+        4u8 => .Some(.Read), 5u8 => .Some(.Unread), 6u8 => .Some(.Star), 7u8 => .Some(.Unstar), 8u8 => .Some(.Spam), 9u8 => .Some(.NotSpam)
         _ => .None
     }
 }
@@ -22,22 +22,23 @@ fn Kind.from_code(c: u8) -> Option<Kind> {
 pub fn Kind.inverse(k: Kind) -> Kind {
     match k {
         .Archive => .Unarchive, .Unarchive => .Archive, .Trash => .Untrash, .Untrash => .Trash
-        .Read => .Unread, .Unread => .Read, .Star => .Unstar, .Unstar => .Star
+        .Read => .Unread, .Unread => .Read, .Star => .Unstar, .Unstar => .Star, .Spam => .NotSpam, .NotSpam => .Spam
     }
 }
 
 pub fn Kind.done(k: Kind) -> str {
     match k {
         .Archive => "Marked done", .Unarchive => "Moved to inbox", .Trash => "Moved to trash", .Untrash => "Restored"
-        .Read => "Marked read", .Unread => "Marked unread", .Star => "Starred", .Unstar => "Star removed"
+        .Read => "Marked read", .Unread => "Marked unread", .Star => "Starred", .Unstar => "Star removed", .Spam => "Marked as spam", .NotSpam => "Not spam"
     }
 }
 
 /// Show the change at once, before Gmail has heard of it.
 pub fn Row.apply(mut r: Row, k: Kind) {
     match k {
-        .Archive | .Trash => { r.set(INBOX, false); if r.has(WOKE) { r.snooze = 0u32; r.set(WOKE, false) } }
-        .Unarchive | .Untrash => r.set(INBOX, true)
+        .Archive | .Trash | .Spam => { r.set(INBOX, false); if r.has(WOKE) { r.snooze = 0u32; r.set(WOKE, false) } }
+        .Untrash => {}
+        .Unarchive | .NotSpam => r.set(INBOX, true)
         .Read => r.set(UNREAD, false)
         .Unread => r.set(UNREAD, true)
         .Star => r.set(STARRED, true)
@@ -45,16 +46,34 @@ pub fn Row.apply(mut r: Row, k: Kind) {
     }
 }
 
+/// What takes the change `k` back, in order. Nothing when the thread is that way already.
+pub fn Row.back(r: Row, k: Kind) -> Vec<Kind> {
+    let inbox = r.has(INBOX)
+    match k {
+        .Archive => if inbox { [.Unarchive] } else { [] }
+        .Unarchive | .NotSpam => if inbox { [] } else { [.Archive] }
+        .Trash => if inbox { [.Untrash, .Unarchive] } else { [.Untrash] }
+        .Untrash => [.Trash]
+        .Spam => if inbox { [.NotSpam] } else { [.NotSpam, .Archive] }
+        .Read => if r.has(UNREAD) { [.Unread] } else { [] }
+        .Unread => if r.has(UNREAD) { [] } else { [.Read] }
+        .Star => if r.has(STARRED) { [] } else { [.Unstar] }
+        .Unstar => if r.has(STARRED) { [.Star] } else { [] }
+    }
+}
+
 /// The Gmail call for a change: the path after `/threads/ID/` and the JSON body.
 pub fn Kind.request(k: Kind) -> (str, str) {
     match k {
         .Archive => ("modify", r#"{"removeLabelIds":["INBOX"]}"#)
-        .Unarchive => ("modify", r#"{"addLabelIds":["INBOX"]}"#)
+        .Unarchive => ("modify", r#"{"addLabelIds":["INBOX"],"removeLabelIds":["SPAM","TRASH"]}"#)
         .Trash => ("trash", "")
         .Untrash => ("untrash", "")
         .Read => ("modify", r#"{"removeLabelIds":["UNREAD"]}"#)
         .Unread => ("modify", r#"{"addLabelIds":["UNREAD"]}"#)
         .Star => ("modify", r#"{"addLabelIds":["STARRED"]}"#)
         .Unstar => ("modify", r#"{"removeLabelIds":["STARRED"]}"#)
+        .Spam => ("modify", r#"{"addLabelIds":["SPAM"],"removeLabelIds":["INBOX"]}"#)
+        .NotSpam => ("modify", r#"{"addLabelIds":["INBOX"],"removeLabelIds":["SPAM"]}"#)
     }
 }

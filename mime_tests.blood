@@ -17,13 +17,13 @@ test "quotes fold" {
 
 test "a subject or address cannot add a header" {
     let m = Outgoing { to: "a@b.co\r\nBcc: evil@x.co", subject: "hi\r\nBcc: evil@x.co", body: "x" }
-    let raw = m.build()
+    let raw = m.build([])
     assert !raw.contains("\nBcc:")
 }
 
 test "non-ascii subject and body" {
     let m = Outgoing { to: "Zoë <z@b.co>, a@b.co", subject: "Café ☕", body: "héllo\nworld", reply_id: "<1@x>", refs: "<0@x>" }
-    let raw = m.build()
+    let raw = m.build([])
     assert raw.contains("Subject: =?UTF-8?B?Q2Fmw6kg4piV?=\r\n")
     assert raw.contains("<z@b.co>, a@b.co\r\n")
     assert raw.contains("In-Reply-To: <1@x>\r\nReferences: <0@x> <1@x>\r\n")
@@ -38,15 +38,61 @@ test "addresses" {
     assert !good_recipients("ada") && !good_recipients("") && !good_recipients("ada@x.co, bob") && !good_recipients("a b@x.co")
 }
 
-test "splits" {
-    let none: Vec<Rule> = []
-    assert sort_split(Facts { email: "ada@x.co" }, none) == .Important
-    assert sort_split(Facts { email: "news@x.co", list: true }, none) == .Newsletters
-    assert sort_split(Facts { email: "news@x.co", list: true, important: true }, none) == .Important
-    assert sort_split(Facts { email: "no-reply@x.co" }, none) == .Other
-    assert sort_split(Facts { email: "a@x.co", updates: true }, none) == .Other
-    let rules = parse_rules("# mine\nimportant @x.co\nother ada@y.co\nbogus z\n")
-    assert rules.len() == 2
-    assert sort_split(Facts { email: "News@X.co", list: true }, rules) == .Important
-    assert sort_split(Facts { email: "ada@y.co" }, rules) == .Other
+test "mail goes to the first tab whose rule it fits" {
+    assert mail_kind("ada@x.co", Signs {}) == (false, false)
+    assert mail_kind("news@x.co", Signs { list: true }) == (true, false)
+    assert mail_kind("news@x.co", Signs { list: true, important: true }) == (false, false)
+    assert mail_kind("no-reply@x.co", Signs {}) == (false, true)
+    assert mail_kind("a@x.co", Signs { updates: true }) == (false, true)
+    let first = first_splits()
+    assert sort_mail(Facts { email: "ada@x.co" }, first) == IMPORTANT
+    assert sort_mail(Facts { news: true }, first) == 1u8 && sort_mail(Facts { other: true }, first) == 2u8
+    let own: Vec<Split> = [Split { name: "Team", rule: "from:@acme.com, label:\"big client\"" }, Split { name: "Bills", rule: "subject:invoice is:other" }, Split { name: "News", rule: "is:news" }]
+    assert sort_mail(Facts { email: "bo@ACME.com", news: true }, own) == 1u8
+    assert sort_mail(Facts { email: "bo@notacme.com" }, own) == IMPORTANT
+    assert sort_mail(Facts { labels: "\nBig Client\n" }, own) == 1u8
+    assert sort_mail(Facts { subject: "Your Invoice", other: true }, own) == 2u8 && sort_mail(Facts { subject: "Your Invoice" }, own) == IMPORTANT
+    assert fits("ada or bo", Facts { name: "Bo B" }) && !fits("ada bo", Facts { name: "Bo B" }) && fits("to:team@x.co", Facts { to: "Team <team@x.co>" })
+    assert rule_trouble("from:a, b").len == 0 && rule_trouble("form:a").len > 0 && rule_trouble(" , ").len > 0 && rule_trouble("is:big").len > 0 && rule_trouble("from:").len > 0
+}
+
+test "choices come back as they were written" {
+    let p = Prefs { theme: .Dark, pictures: false, sign: false, splits: [Split { name: "A b", rule: "from:a, \"b c\"" }], signature: "<b>Zoë</b>\n" }
+    assert parse_prefs(p.text()) == p
+    assert parse_prefs(Prefs {}.text()) == Prefs {}
+}
+
+test "a signature and a forwarded page go out as text and as a page" {
+    let m = Outgoing { to: "a@x.co", subject: "s", body: "Hi <there>", tail: "\n\nOn Monday Bo wrote:\n> x", sign: "<b>Ada</b>" }
+    let t = m.build([])
+    assert t.contains("multipart/alternative") && t.contains("--=_words--")
+    assert t.contains(std.enc.base64_str(std.bytes.of_str("Hi <there>\n\nAda\n\nOn Monday Bo wrote:\n> x"), .Standard))
+    assert t.contains(std.enc.base64_str(std.bytes.of_str("<div dir=\"ltr\">Hi &lt;there&gt;</div><br><"), .Standard)[0..52])
+    let plain_one = Outgoing { to: "a@x.co", subject: "s", body: "Hi" }
+    assert !plain_one.build([]).contains("multipart")
+}
+
+test "a page keeps its layout and loses what watches or runs" {
+    assert has_layout("<p>x</p><IMG src=a>") && !has_layout("<div>x<br></div>")
+    let t = clean_html("<style>p{}</style><p title=\"a>b\">x</p><script>bad()</script><img src=t width=1 height='1'><img src=u width=100 height=1><img src=v style='display: none'><meta http-equiv=refresh content=1><iframe src=q>z</iframe>end")
+    assert t == "<style>p{}</style><p title=\"a>b\">x</p><img src=u width=100 height=1>end"
+    assert put_picture("<img src=\"cid:a1\">", "a1", "image/png", [0u8, 0u8, 0u8]) == "<img src=\"data:image/png;base64,AAAA\">"
+    assert hear_page("h7 120", 7) is .High(_) && hear_page("h6 120", 7) is .Nothing && hear_page("g7.1 https://a.example/x y", 7) is .Went { .. }
+    assert !html_text("a&#2;https://evil.example&#3;good&#4;").contains("\u{2}")
+}
+
+test "commas inside a name do not split an address list" {
+    assert split_list("\"Doe, Jane\" <j@x.example>, bo@x.example").len() == 2
+    assert good_recipients("\"Doe, Jane\" <j@x.example>, bo@x.example")
+    let m = Outgoing { to: "\"Doe, Jané\" <j@x.example>, bo@x.example", subject: "x", body: "y" }
+    let t = m.build([])
+    assert t.contains("<j@x.example>") && t.contains("bo@x.example") && !t.contains("Doe, Jan")
+}
+
+test "links in a page keep where they go" {
+    let t = html_text("<p>Please <a class=x href=\"https://a.example/reset?x=1\">reset it</a> now. <a href='javascript:alert(1)'>no</a> <a href=\"https://b.example\"><b>open")
+    assert t.contains("\u{2}https://a.example/reset?x=1\u{3}reset it\u{4} now") && !t.contains("javascript")
+    assert bare(t).contains("Please reset it now. no") && !bare(t).contains("example")
+    // A page cannot fake one.
+    assert !html_text("a \u{2}https://evil.example\u{3}good\u{4}").contains("\u{2}") 
 }

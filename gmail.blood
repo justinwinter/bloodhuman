@@ -8,6 +8,8 @@ pub const BATCH_SIZE: u64 = 50
 /// One message, ready to read.
 @derive(Eq)
 pub struct Letter {
+    /// Gmail's name for it.
+    id: str = ""
     from: str = ""
     email: str = ""
     /// Where the sender wants answers, when that is not `email`.
@@ -16,13 +18,19 @@ pub struct Letter {
     cc: str = ""
     ts: u32 = 0u32
     text: str = ""
+    /// The mail as a page, when it is more than text.
+    html: str = ""
     /// Where quoted history starts in `text`.
     quote: u64 = 0
-    files: str = ""
+    files: Vec<File> = []
+    /// The page where one stops getting this newsletter.
+    leave: str = ""
     message_id: str = ""
     refs: str = ""
     mine: bool = false
 }
+
+@derive(Eq) pub struct File { name: str = "", size: u64 = 0, id: str = "" }
 
 pub enum Fault { Offline, SignIn, Busy, Refused { why: str } }
 
@@ -67,10 +75,10 @@ pub fn list_page(token: str, query: str, page: str) -> Result<(Vec<(u64, u64)>, 
 
 /// Fetch up to `BATCH_SIZE` threads, headers only, in one request. The second list holds the ids
 /// Gmail was too busy to answer.
-pub fn fetch(token: str, ids: [u64], rules: Vec<Rule>) -> Result<(Vec<Thread>, Vec<u64>), Fault> needs { Wire } {
+pub fn fetch(token: str, ids: [u64], rules: Rules, all_of_it: bool) -> Result<(Vec<Thread>, Vec<u64>), Fault> needs { Wire } {
     let body: str = ""
     for id in ids {
-        body.push("--bloodhuman\r\nContent-Type: application/http\r\n\r\nGET /gmail/v1/users/me/threads/${hex_id(id)}?format=metadata&metadataHeaders=From&metadataHeaders=To&metadataHeaders=Subject&metadataHeaders=List-Unsubscribe&metadataHeaders=List-Id&fields=id,historyId,messages(id,labelIds,snippet,internalDate,payload/headers)\r\n\r\n")
+        body.push("--bloodhuman\r\nContent-Type: application/http\r\n\r\nGET /gmail/v1/users/me/threads/${hex_id(id)}?format=metadata&metadataHeaders=From&metadataHeaders=To&metadataHeaders=Cc&metadataHeaders=Subject&metadataHeaders=List-Unsubscribe&metadataHeaders=List-Id&fields=id,historyId,messages(id,labelIds,snippet,internalDate,payload/headers)\r\n\r\n")
     }
     body.push("--bloodhuman--\r\n")
     let r = Wire.call(Req { method: "POST", url: BATCH, bearer: token.clone(), kind: "multipart/mixed; boundary=bloodhuman", body })
@@ -81,7 +89,7 @@ pub fn fetch(token: str, ids: [u64], rules: Vec<Rule>) -> Result<(Vec<Thread>, V
     for i in 0..answers.len() {
         let (status, json) = answers[i]
         if status == 200 {
-            if summary(json, rules) is .Some(t) { out.push(t) }
+            if summary(json, rules, all_of_it) is .Some(t) { out.push(t) }
         } else if (status == 429 || status == 403 || status >= 500) && i < ids.len() { again.push(ids[i]) }
     }
     .Ok((out, again))
@@ -117,20 +125,23 @@ fn labels(m: str) -> str { field(m, "labelIds").to_owned() }
 fn labeled(l: str, label: str) -> bool { l.contains("\"${label}\"") }
 
 /// One row for the list. `.None` for a thread with nothing but drafts, spam or trash.
-fn summary(c: str, rules: Vec<Rule>) -> Option<Thread> {
+fn summary(c: str, rules: Rules, all_of_it: bool) -> Option<Thread> {
     let last: Option<u64> = .None
     let first: Option<u64> = .None
     let other: Option<u64> = .None
     let t = Thread { id: read_id(word(c, "id")), hist: number(c, "historyId"), count: 0u8 }
+    // The person's own labels anywhere in the thread.
+    let own: str = "\n"
     let all = field(c, "messages")
     let mail = items(all)
     for i in 0..mail.len() {
         let m = labels(all[mail[i].a..mail[i].b])
-        if labeled(m, "DRAFT") || labeled(m, "TRASH") || labeled(m, "SPAM") { continue }
+        if labeled(m, "DRAFT") || !all_of_it && (labeled(m, "TRASH") || labeled(m, "SPAM")) { continue }
         if first is .None { first = .Some(i) }
         last = .Some(i)
         if !labeled(m, "SENT") { other = .Some(i) }
         if t.count < 255u8 { t.count += 1u8 }
+        for n in rules.names { if labeled(m, n.0) && !own.contains("\n${n.1}\n") { own.push("${n.1}\n") } }
         if labeled(m, "UNREAD") { t.flags = t.flags | UNREAD }
         if labeled(m, "STARRED") { t.flags = t.flags | STARRED }
         if labeled(m, "INBOX") { t.flags = t.flags | INBOX }
@@ -145,11 +156,13 @@ fn summary(c: str, rules: Vec<Rule>) -> Option<Thread> {
     t.name = name_of(who)
     t.email = address_of(who)
     let l = labels(shown)
-    t.split = sort_split(Facts {
-        email: t.email.clone(), subject: t.subject.clone(), important: labeled(l, "IMPORTANT")
-        promo: labeled(l, "CATEGORY_PROMOTIONS") || labeled(l, "CATEGORY_FORUMS"), social: labeled(l, "CATEGORY_SOCIAL")
+    let (news, other_kind) = mail_kind(t.email, Signs {
+        important: labeled(l, "IMPORTANT"), promo: labeled(l, "CATEGORY_PROMOTIONS") || labeled(l, "CATEGORY_FORUMS"), social: labeled(l, "CATEGORY_SOCIAL")
         updates: labeled(l, "CATEGORY_UPDATES"), list: head(shown, "list-unsubscribe").len > 0 || head(shown, "list-id").len > 0
-    }, rules)
+    })
+    if news { t.flags = t.flags | NEWS }
+    if other_kind { t.flags = t.flags | ROBOT }
+    t.split = sort_mail(Facts { name: t.name.clone(), email: t.email.clone(), subject: t.subject.clone(), to: "${head(shown, "to")},${head(shown, "cc")}", labels: own, news, other: other_kind }, rules.splits)
     .Some(t)
 }
 
@@ -164,29 +177,47 @@ pub fn open_thread(token: str, id: u64) -> Result<Vec<Letter>, Fault> needs { Wi
     for at in mail {
         let m = all[at.a..at.b]
         let l = labels(m)
-        if labeled(l, "DRAFT") || labeled(l, "TRASH") { continue }
+        if labeled(l, "DRAFT") { continue }
         let from = head(m, "from")
         let found = Found {}
         collect(field(m, "payload"), mut found, 0)
         let text = if found.plain.trim().len > 0 { plain_text(found.plain) } else { html_text(found.html) }
         let quote = quote_start(text)
+        let html: str = ""
+        if found.html.len < 2_000_000 && has_layout(found.html) {
+            html = clean_html(found.html)
+            let room: u64 = 8_000_000
+            for p in found.inside {
+                let used = html.contains("cid:${p.id}")
+                if used && p.file.size < room {
+                    if read_file(token, word(m, "id"), p.file) is .Some(data) { room -= std.num.min(data.len(), room); html = put_picture(html, p.id, p.kind, data); continue }
+                }
+                if !used && p.file.size >= 20000 { found.files.push(p.file.clone()) }
+            }
+        } else { for p in found.inside { if p.file.size >= 20000 { found.files.push(p.file.clone()) } } }
         out.push(Letter {
-            from: name_of(from), email: address_of(from), reply_to: head(m, "reply-to"), to: head(m, "to"), cc: head(m, "cc"), ts: seconds(m), text, quote
-            files: found.files, message_id: head(m, "message-id"), refs: head(m, "references"), mine: labeled(l, "SENT")
+            from: name_of(from), email: address_of(from), reply_to: head(m, "reply-to"), to: head(m, "to"), cc: head(m, "cc"), ts: seconds(m), text, quote, html
+            files: found.files.clone(), leave: web_link(head(m, "list-unsubscribe")), id: word(m, "id"), message_id: head(m, "message-id"), refs: head(m, "references"), mine: labeled(l, "SENT")
         })
     }
     .Ok(out)
 }
 
-struct Found { plain: str = "", html: str = "", files: str = "" }
+/// A picture that belongs in the text, under the name the text calls it by.
+struct Inside { id: str, kind: str, file: File }
+struct Found { plain: str = "", html: str = "", files: Vec<File> = [], inside: Vec<Inside> = [] }
 
-/// Gather the readable text and the file names of a part and everything in it.
+/// Gather the readable text and the files of a part and everything in it.
 fn collect(p: str, mut out: Found, depth: u64) {
     if depth > 20 { return }
     let file = word(p, "filename")
     if file.len > 0 {
-        if out.files.len > 0 { out.files.push(", ") }
-        out.files.push(file)
+        // A picture inside the text of a mail is not a file someone sent, unless nothing in the text shows it.
+        let about = field(p, "body")
+        let sent = File { name: file, size: number(about, "size"), id: word(about, "attachmentId") }
+        let kind = word(p, "mimeType")
+        let name = part_head(p, "content-id").trim_matches("<").trim_matches(">").clone()
+        if kind.starts_with("image/") && (name.len > 0 || small(part_head(p, "content-disposition")).starts_with("inline")) { out.inside.push(Inside { id: name, kind, file: sent }) } else { out.files.push(sent) }
         return
     }
     let kind = word(p, "mimeType")
@@ -201,15 +232,61 @@ fn collect(p: str, mut out: Found, depth: u64) {
     for at in items(parts) { collect(parts[at.a..at.b], mut out, depth + 1) }
 }
 
+/// The header `name` of a part.
+fn part_head(p: str, name: str) -> str {
+    let all = field(p, "headers")
+    for at in items(all) { let h = all[at.a..at.b]; if small(word(h, "name")) == name { return word(h, "value") } }
+    ""
+}
+
+/// The first web address in `<mailto:..>, <https://..>`.
+fn web_link(t: str) -> str {
+    let .Some(a) = seek(t, "<https://") else { return "" }
+    let .Some(z) = seek(t[a..t.len], ">") else { return "" }
+    t[a + 1..a + z].clone()
+}
+
+/// The labels the person made: Gmail's id for each, and its name.
+pub fn own_labels(token: str) -> Vec<(str, str)> needs { Wire } {
+    let r = Wire.call(Req { url: "${API}/labels?fields=labels(id,name,type)", bearer: token.clone() })
+    let out: Vec<(str, str)> = []
+    if check(r) is .Some(_) { return out }
+    let all = field(r.body, "labels")
+    for at in items(all) { let l = all[at.a..at.b]; if word(l, "type") == "user" { out.push((word(l, "id"), word(l, "name"))) } }
+    out
+}
+
+/// The signature Gmail puts under this account's mail, as HTML.
+pub fn read_signature(token: str) -> Result<str, Fault> needs { Wire } {
+    let r = Wire.call(Req { url: "${API}/settings/sendAs", bearer: token.clone() })
+    if check(r) is .Some(f) { return .Err(f) }
+    let all = field(r.body, "sendAs")
+    for at in items(all) { let l = all[at.a..at.b]; if field(l, "isDefault").trim() == "true" { return .Ok(clean_html(word(l, "signature"))) } }
+    .Ok("")
+}
+
+/// The bytes of a file someone sent.
+pub fn read_file(token: str, mail: str, file: File) -> Option<Vec<u8>> needs { Wire } {
+    let r = Wire.call(Req { url: "${API}/messages/${mail}/attachments/${file.id}", bearer: token.clone() })
+    if check(r) is .Some(_) { return .None }
+    let raw: Option<Vec<u8>> = try std.enc.base64_decode_vec_with(std.bytes.of_str(word(r.body, "data")), .Url, .Lenient)
+    raw
+}
+
 pub fn change(token: str, op: Op) -> Option<Fault> needs { Wire } {
     let (path, body) = op.kind.request()
     let kind = if body.len > 0 { "application/json" } else { "" }
     check(Wire.call(Req { method: "POST", url: "${API}/threads/${hex_id(op.id)}/${path}", bearer: token.clone(), kind, body }))
 }
 
-pub fn send(token: str, m: Outgoing) -> Option<Fault> needs { Wire } {
-    let raw = std.enc.base64_str(std.bytes.of_str(m.build()), .Url)
-    // Neither the encoded mail nor an id can hold anything JSON would need escaped.
-    let body = "{\"raw\":\"${raw}\"${if m.thread == 0 { "" } else { ",\"threadId\":\"${hex_id(m.thread)}\"" }}}"
-    check(Wire.call(Req { method: "POST", url: "${API}/messages/send", bearer: token.clone(), kind: "application/json", body }))
+/// `spool` is where a large mail may wait on disk, since curl takes no more than 10 MB in its settings.
+pub fn send(token: str, m: Outgoing, files: Vec<(str, Vec<u8>)>, spool: str) -> Option<Fault> needs { Wire } {
+    // Nothing in an id needs to be escaped.
+    let thread = if m.thread == 0 { "" } else { "\"threadId\":\"${hex_id(m.thread)}\"" }
+    let body = "--=_send\r\nContent-Type: application/json\r\n\r\n{${thread}}\r\n--=_send\r\nContent-Type: message/rfc822\r\n\r\n${m.build(files)}\r\n--=_send--\r\n"
+    let large = body.len > 1_000_000
+    check(Wire.call(Req {
+        method: "POST", url: "https://gmail.googleapis.com/upload/gmail/v1/users/me/messages/send?uploadType=multipart", bearer: token.clone()
+        kind: "multipart/related; boundary=\"=_send\"", body, spool: if large { spool.clone() } else { "" }
+    }))
 }

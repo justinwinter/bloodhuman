@@ -28,19 +28,19 @@ test "a page of threads" {
 
 test "a batch of threads" {
     provide { Wire.Fake } {
-        let .Ok(got) = fetch("good", [0x1a, 0x2b], []) else { assert false; return }
+        let .Ok(got) = fetch("good", [0x1a, 0x2b], Rules {}, false) else { assert false; return }
         assert got.0.len() == 1 && got.1 == [0x2b]
         let t = got.0[0].clone()
         assert t.id == 0x1a && t.hist == 77 && t.ts == 1700000100u32 && t.count == 2u8
         assert t.name == "Ada" && t.email == "ada@x.co" && t.subject == "Hi" && t.snippet == "ok"
-        assert t.flags == INBOX | UNREAD && t.split == .Important
+        assert t.flags == INBOX | UNREAD && t.split == IMPORTANT
     }
 }
 
 test "opening a thread decodes the body and lists files" {
     provide { Wire.Fake } {
         let .Ok(got) = open_thread("good", 0x1a) else { assert false; return }
-        assert got[0].text == "Hi" && got[0].files == "deck.pdf" && got[0].message_id == "<m@x>"
+        assert got[0].text == "Hi" && got[0].files[0].name == "deck.pdf" && got[0].message_id == "<m@x>"
     }
 }
 
@@ -50,7 +50,7 @@ test "changes report what went wrong" {
         assert change("good", Op { id: 1, kind: .Star }) is .Some(.Refused { .. })
         assert change("good", Op { id: 1, kind: .Trash }) is .Some(.Busy)
         assert change("bad", Op { id: 1, kind: .Archive }) is .Some(.SignIn)
-        assert send("good", Outgoing { to: "a@b.co" }) is .Some(.Offline)
+        assert send("good", Outgoing { to: "a@b.co" }, [], "") is .Some(.Offline)
     }
 }
 

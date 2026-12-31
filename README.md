@@ -1,10 +1,10 @@
 # BloodHuman
 
-A tiny Gmail app for the Mac. One column, split inbox, one key for everything. Written entirely in [Blood](https://blood-lang.org).
+A tiny, keyboard-first Gmail and Google Calendar app for the Mac. The screens, keys and speed that Superhuman people know, written from scratch in [Blood](https://blood-lang.org).
 
 | Same Mac, same day | BloodHuman | Superhuman |
 |---|---|---|
-| App size | @SIZE@ | 310 MB |
+| App on disk | @SIZE@ | 310 MB |
 | Memory in use | @RAM@ | 1,522 MB |
 | Processes | 1 | 9 |
 
@@ -12,23 +12,35 @@ How these were measured, and what they do not show, is in [RESULTS.md](RESULTS.m
 
 ## What it does
 
-- Splits the inbox into Important, Newsletters and Other. Your own rules go in `~/.bloodhuman/splits`.
-- Archives, snoozes, stars, trashes and undoes at once, and tells Gmail in the background. It keeps working offline and sends the changes later.
-- Reads threads as plain, readable text. It loads no images, so nothing tracks you.
-- Writes, replies and forwards, with ten seconds to change your mind.
+- Sorts the inbox into tabs: Important, News and Other to start with, and your own with rules such as `from:acme.com`, `subject:invoice` or `label:clients`. Plain rules, no model.
+- Keeps two accounts side by side. `⌃ 1` and `⌃ 2` switch.
+- Shows mail with its pictures and layout, without hidden trackers, and never runs its scripts.
+- Is light or dark, like your Mac or as you choose. Newsletters go dark too.
+- Puts your Gmail signature under new mail.
+- Marks done, reminds, stars, trashes and undoes at once, and tells Gmail in the background. It keeps working offline and sends the changes later.
+- Shows a thread as one page, and answers right under the letter.
+- Writes, replies and forwards, with files, Cc and Bcc, and ten seconds to change your mind.
+- Takes plain words for reminders and events: `3 days`, `8 am`, `fri 2pm - 3pm`.
 - Finds mail as you type, then in all of Gmail when you press Enter.
-- Talks straight to Gmail. There is no BloodHuman server, no account and no analytics.
+- Shows your week, adds events and invites people.
+- Talks straight to Google. There is no BloodHuman server, no account, no analytics and no AI.
 
 ## Keys
 
 | | | | |
 |---|---|---|---|
 | `J` `K` | next, previous | `R` `A` `F` | reply, reply all, forward |
-| `Enter` `Esc` | open, back | `C` | compose |
-| `E` | done | `⌘ Enter` | send |
-| `H` | snooze | `Z` | undo |
-| `S` `U` `X` | star, unread, select | `/` | search |
-| `Tab` | next split | `⌘ K` | everything else |
+| `Enter` | open, then reply all | `C` | compose |
+| `Esc` | back | `⌘ Enter` | send |
+| `E` `⇧ E` | done, not done | `⌘ ⇧ Enter` | send and mark done |
+| `H` | remind me | `Z` | undo |
+| `S` `U` `#` `!` | star, unread, trash, spam | `/` | search |
+| `X` `⇧ J` `⇧ K` | select, select more | `Tab` | next tab |
+| `N` `P` `O` | next letter, previous letter, fold | `⌘ ⇧ U` | attach |
+| `1` `2` | mail, calendar | `B` | new event |
+| `G` then `I` `S` `D` `T` `E` `H` | inbox, starred, drafts, sent, done, reminders | `⌘ K` `⌘ ,` | everything else, settings |
+
+Rest the mouse on anything to see its key.
 
 ## Try it without an account
 
@@ -38,15 +50,17 @@ blood run . -- --demo
 
 That opens a made-up mailbox. Nothing in it is real and nothing is sent.
 
-## Use it with Gmail
+## Use it with Google
 
 Google asks every mail app to bring its own key, so you make one once:
 
-1. In [Google Cloud](https://console.cloud.google.com/apis/library/gmail.googleapis.com), make a project and turn on the Gmail API.
+1. In [Google Cloud](https://console.cloud.google.com/apis/library), make a project and turn on the Gmail API and the Google Calendar API.
 2. Under [Clients](https://console.cloud.google.com/auth/clients), create a client of type **Desktop app** and download its JSON.
 3. Save it as `~/.bloodhuman/client.json`, start BloodHuman and press Enter.
 
-Your sign-in is kept in the macOS Keychain. Mail that BloodHuman has listed is kept in `~/.bloodhuman`, which only you can read.
+For a second account, choose Add Account in `⌘ K`.
+
+Your sign-in is kept in the macOS Keychain. The list of your mail is kept in `~/.bloodhuman`, which only you can read.
 
 ## Build
 
@@ -60,17 +74,19 @@ mac/object.sh && mac/app.sh                # the smallest way: needs LLVM 19, ma
 
 ## How it stays small
 
-- No web view, no UI toolkit, no Objective-C. BloodHuman calls AppKit and Core Text from Blood.
-- Text is drawn on a gray surface, one byte a pixel instead of four. The few red things are small colour layers on top.
-- Two workers talk to Gmail through the `curl` that comes with macOS. The window never waits for them.
+- No UI toolkit and no Objective-C source. BloodHuman calls AppKit, Core Text and Core Animation from Blood.
+- The Mac's own WebKit is loaded only when you open a mail with a layout, and let go a minute after. Everything else, plain mail included, is drawn without it.
+- The window is made of small tiles. A key press draws the one or two that changed. The rest are only moved.
+- A tile without colour takes one byte a pixel instead of four.
+- Two workers per account talk to Google through the `curl` that comes with macOS. The window never waits for them.
 - Mail is kept in one flat block of text with one small record per thread.
 
 ## What it does not do yet
 
-Attachments are listed by name but not opened or sent. Mail is plain text. It has one account, no calendar and no VoiceOver support for the list.
+No send later, no more than two accounts, and no VoiceOver support for the list.
 
 ## Thanks
 
-The single-column inbox and the keyboard flow follow [OpenHuman](https://github.com/michaelmagan/OpenHuman), an open source mail app in the style of Superhuman. No code was copied. BloodHuman is not affiliated with Superhuman or Google.
+The look and the keyboard flow follow [Superhuman](https://superhuman.com), which made them famous. No code, icon, font or picture was copied from it: every icon here is drawn from scratch and the type is the Mac's own. BloodHuman is not affiliated with or endorsed by Superhuman or Google.
 
-Apache-2.0
+Made by Open Hearth Labs LLC. Apache-2.0.

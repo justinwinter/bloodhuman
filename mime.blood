@@ -48,7 +48,8 @@ pub fn unescape(t: str) -> str {
         let end = seek(t[amp..clip_at(t, amp + 12)], ";")
         if end is .Some(e) {
             if entity(t[amp + 1..amp + e]) is .Some(s) {
-                out.push(s)
+                // The marks of a link are not for a mail to make.
+                if s != "\u{2}" && s != "\u{3}" && s != "\u{4}" { out.push(s) }
                 at = amp + e + 1
                 continue
             }
@@ -66,8 +67,14 @@ fn clip_at(t: str, end: u64) -> u64 {
 }
 
 /// Readable text of an HTML body: no tags, styles or scripts, one blank line between paragraphs.
+/// A link comes out as `\x02address\x03words\x04`.
 pub fn html_text(html: str) -> str {
+    // Only this function may put the marks of a link in.
+    let clean: str = ""
+    if one_of(2u8, std.bytes.of_str(html)) || one_of(3u8, std.bytes.of_str(html)) || one_of(4u8, std.bytes.of_str(html)) { for c in html.chars() { if c < 2u32 || c > 4u32 { clean.push_char(c) } } } else { clean = html.clone() }
+    let html = move clean
     let raw: str = ""
+    let linked = false
     let at: u64 = 0
     while at < html.len {
         let .Some(rel) = seek(html[at..html.len], "<") else { break }
@@ -88,11 +95,36 @@ pub fn html_text(html: str) -> str {
             }
         }
         for block in BLOCKS { if name == block { raw.push("\u{1}"); break } }
+        if name == "a" {
+            if closing { if linked { raw.push("\u{4}"); linked = false } }
+            else if web_target(html[open..at]) is .Some(to) { if linked { raw.push("\u{4}") }; raw.push("\u{2}${to}\u{3}"); linked = true }
+        }
         if name == "li" && !closing { raw.push("• ") }
         if name == "td" { raw.push(" ") }
     }
     if at < html.len { raw.push(html[at..html.len]) }
+    if linked { raw.push("\u{4}") }
     tidy(unescape(raw), true)
+}
+
+/// The web address in the tag `<a href="...">`.
+fn web_target(tag: str) -> Option<str> {
+    let at = seek(small(tag), "href=")? + 5
+    if at >= tag.len { return .None }
+    let rest = tag[at..tag.len]
+    let q = rest.starts_with("\"") || rest.starts_with("'")
+    let end = if q { seek(rest[1..rest.len], if rest.starts_with("\"") { "\"" } else { "'" })? + 1 } else { seek(rest, " ") ?? rest.len - 1 }
+    let to = rest[if q { 1 } else { 0 }..end].trim()
+    if !to.starts_with("https://") && !to.starts_with("http://") || to.contains(" ") || to.contains("\n") { return .None }
+    .Some(to.clone())
+}
+
+/// `t` without the addresses behind its links.
+pub fn bare(t: str) -> str {
+    let out: str = ""
+    let hidden = false
+    for c in t.chars() { if c == 2u32 { hidden = true } else if c == 3u32 { hidden = false } else if c != 4u32 && !hidden { out.push_char(c) } }
+    out
 }
 
 /// The position after `</name>`, or the end of the text.
@@ -119,7 +151,8 @@ fn tidy(t: str, html: bool) -> str {
         let edge = if html { ch == 1u32 } else { ch == '\n' }
         if edge { breaks += 1; space = false; continue }
         if ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r' || ch == 160u32 { space = true; continue }
-        if ch < 32u32 || ch == 847u32 || ch == 173u32 || (ch >= 8203u32 && ch <= 8207u32) || ch == 65279u32 { continue }
+        if html && ch == 4u32 { out.push_char(ch); continue }
+        if ch < 32u32 && !(html && (ch == 2u32 || ch == 3u32)) || ch == 847u32 || ch == 173u32 || (ch >= 8203u32 && ch <= 8207u32) || ch == 65279u32 { continue }
         if breaks > 0 && out.len > 0 { out.push(if breaks > 1 { "\n\n" } else { "\n" }) } else if space && out.len > 0 { out.push(" ") }
         breaks = 0
         space = false
@@ -146,13 +179,46 @@ pub fn quote_start(t: str) -> u64 {
     t.len
 }
 
+/// An address list in its parts. A comma inside quotes belongs to a name.
+pub fn split_list(t: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let part: str = ""
+    let quoted = false
+    for c in t.chars() {
+        if c == '"' { quoted = !quoted }
+        if c == ',' && !quoted { out.push(std.mem.take(mut part)) } else { part.push_char(c) }
+    }
+    // A quote that never closes cannot swallow the rest.
+    if quoted { return [p.clone() for p in std.text.split(t, ",")] }
+    out.push(move part)
+    out
+}
+/// `Name <a@b>`, or only the address when there is no more to say.
+pub fn with_name(name: str, email: str) -> str {
+    if name.len == 0 || name.contains("@") || email.starts_with("${name}@") || name.contains("\"") || name.contains("<") { return email.clone() }
+    if name.contains(",") { "\"${name}\" <${email}>" } else { "${name} <${email}>" }
+}
+
+/// A file of a mail that goes along with another one.
+@derive(Eq) pub struct Carry { mail: str = "", file: File }
+
 /// A message to send. An empty `thread` starts a new conversation.
 @derive(Eq)
 pub struct Outgoing {
     to: str = ""
     cc: str = ""
+    bcc: str = ""
+    /// Paths of the files to send along.
+    files: Vec<str> = []
+    /// Files of the mail this one forwards.
+    carry: Vec<Carry> = []
     subject: str = ""
     body: str = ""
+    /// Quoted text under the mail and its signature, and the forwarded mail with its layout.
+    tail: str = ""
+    page: str = ""
+    /// The signature, as HTML.
+    sign: str = ""
     thread: u64 = 0
     reply_id: str = ""
     refs: str = ""
@@ -189,13 +255,13 @@ fn header_word(t: str) -> str {
 /// Encode only the names of an address list; the addresses must stay as they are.
 fn address_list(t: str) -> str {
     let out: str = ""
-    for part in std.text.split(one_line(t), ",") {
+    for part in split_list(one_line(t)) {
         let p = part.trim()
         if p.len == 0 { continue }
         if out.len > 0 { out.push(", ") }
         if seek(p, "<") is .Some(lt) {
             let name = p[0..lt].trim()
-            if name.len > 0 { out.push(header_word(name)); out.push(" ") }
+            if name.len > 0 { out.push(if is_ascii(name) { name.clone() } else { header_word(name.trim_matches("\"")) }); out.push(" ") }
             out.push(p[lt..p.len])
         } else { out.push(p) }
     }
@@ -203,17 +269,57 @@ fn address_list(t: str) -> str {
 }
 
 /// The RFC 5322 message, with the body in base64 so no line is ever too long.
-pub fn Outgoing.build(m: Outgoing) -> str {
+pub fn Outgoing.build(m: Outgoing, files: Vec<(str, Vec<u8>)>) -> str {
     let out: str = ""
     out.push("To: ${address_list(m.to)}\r\n")
     if m.cc.trim().len > 0 { out.push("Cc: ${address_list(m.cc)}\r\n") }
+    if m.bcc.trim().len > 0 { out.push("Bcc: ${address_list(m.bcc)}\r\n") }
     out.push("Subject: ${header_word(one_line(m.subject))}\r\n")
     if m.reply_id.len > 0 {
         out.push("In-Reply-To: ${one_line(m.reply_id)}\r\n")
         out.push("References: ${one_line("${m.refs} ${m.reply_id}")}\r\n")
     }
-    out.push("MIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n")
-    let b64 = std.enc.base64_str(std.bytes.of_str(m.body), .Standard)
+    out.push("MIME-Version: 1.0\r\n")
+    if files.len() == 0 { m.push_words(mut out); return out }
+    // Base64 has no `=_`, so this line cannot turn up inside a part.
+    out.push("Content-Type: multipart/mixed; boundary=\"=_bloodhuman\"\r\n\r\n--=_bloodhuman\r\n")
+    m.push_words(mut out)
+    for f in files {
+        let name = header_word(one_line(f.0.replace("\"", "'")))
+        out.push("--=_bloodhuman\r\nContent-Type: application/octet-stream; name=\"${name}\"\r\nContent-Disposition: attachment; filename=\"${name}\"\r\nContent-Transfer-Encoding: base64\r\n\r\n")
+        push_base64(mut out, f.1)
+    }
+    out.push("--=_bloodhuman--\r\n")
+    out
+}
+
+/// The words of the mail: as text, and as HTML too when there is a signature or a layout to keep.
+fn Outgoing.push_words(m: Outgoing, mut out: str) {
+    let under = bare(html_text(m.sign)).trim().clone()
+    let text = "${m.body}${if under.len > 0 { "\n\n${under}" } else { "" }}${m.tail}"
+    if m.sign.len == 0 && m.page.len == 0 { out.push(words_head("plain")); push_base64(mut out, std.bytes.of_str(text)); return }
+    // A forwarded page takes the place of its own text, under the lines that say where it came from.
+    let tail = m.tail.clone()
+    if m.page.len > 0 {
+        let end = if seek(m.tail, "\nTo: ") is .Some(a) { a + 1 + (seek(m.tail[a + 1..m.tail.len], "\n") ?? m.tail.len - a - 1) } else { 0 }
+        tail = m.tail[0..end].clone()
+    }
+    let html = "<div dir=\"ltr\">${as_html(m.body)}</div>${if m.sign.len > 0 { "<br><div class=\"gmail_signature\">${m.sign}</div>" } else { "" }}${if tail.len > 0 { "<div class=\"gmail_quote\">${as_html(tail)}</div>" } else { "" }}${if m.page.len > 0 { "<br><br>${m.page}" } else { "" }}"
+    out.push("Content-Type: multipart/alternative; boundary=\"=_words\"\r\n\r\n--=_words\r\n")
+    out.push(words_head("plain"))
+    push_base64(mut out, std.bytes.of_str(text))
+    out.push("--=_words\r\n")
+    out.push(words_head("html"))
+    push_base64(mut out, std.bytes.of_str(html))
+    out.push("--=_words--\r\n")
+}
+fn words_head(kind: str) -> str { "Content-Type: text/${kind}; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n" }
+/// Plain text as HTML, looking the same.
+fn as_html(t: str) -> str { t.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("  ", " &nbsp;").replace("\n", "<br>") }
+
+/// `data` in base64, in lines of 76.
+fn push_base64(mut out: str, data: [u8]) {
+    let b64 = std.enc.base64_str(data, .Standard)
     let at: u64 = 0
     while at < b64.len {
         let end = std.num.min(at + 76, b64.len)
@@ -221,7 +327,6 @@ pub fn Outgoing.build(m: Outgoing) -> str {
         out.push("\r\n")
         at = end
     }
-    out
 }
 
 /// The address inside `Name <a@b>`, or the text itself.
@@ -245,7 +350,7 @@ pub fn name_of(t: str) -> str {
 /// Whether every recipient looks like an address, so a typo is caught before it is sent.
 pub fn good_recipients(t: str) -> bool {
     let n: u64 = 0
-    for part in std.text.split(t, ",") {
+    for part in split_list(t) {
         if part.trim().len == 0 { continue }
         let a = address_of(part)
         let .Some(i) = seek(a, "@") else { return false }

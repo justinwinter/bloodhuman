@@ -5,24 +5,52 @@ namespace bloodhuman
 @derive(Copy, Eq, Show)
 pub enum Act {
     Down, Up, PageDown, PageUp, Top, Bottom, Open, Back
-    Done, Trash, Star, Read, Snooze, Mark, Undo
-    Search, Palette, Compose, Reply, ReplyAll, Forward, Send, Discard
-    NextSplit, PrevSplit, Quotes, Browser, Refresh, SignIn, Quit
+    Done, NotDone, Trash, Spam, Star, Read, Snooze, Mark, MarkDown, MarkUp, MarkAll, Undo
+    Search, Palette, Compose, Reply, ReplyAll, Forward, Send, SendDone, Discard
+    /// `G` was pressed: the next key says where to go.
+    Go
+    Inbox, OnlyUnread, OnlyStarred, Reminders, AllDone, AllSent, AllMail, AllDrafts, AllSpam, AllTrash, GoOther, GoNews
+    NextSplit, PrevSplit, Quotes, Browser, Refresh, SignIn, Quit, Settings, SaveSplit
+    /// Go to the first account, the second one, or whichever is not on screen.
+    First, Second, Swap
+    /// In an open thread: show or fold one letter or all of them, and go from one to the next.
+    Fold, FoldAll, NextLetter, PrevLetter
+    /// In a mail being written: the other address fields, and files.
+    Whom, Attach, DropFiles
+    Menu, Hush, Unsubscribe
+    /// Mail and calendar.
+    Mail, Week, Today, NextWeek, PrevWeek, NewEvent, SaveEvent, DropEvent, JoinEvent
 }
 
-@derive(Copy, Eq, Show) pub enum Screen { List, Reader, Compose }
-@derive(Copy, Eq, Show) pub enum Panel { None, Palette, Snooze, Search }
+/// A list made from what is on this Mac, without asking Gmail.
+@derive(Copy, Eq, Show) pub enum Only { Unread, Starred, Asleep }
+
+@derive(Copy, Eq, Show) pub enum Screen { List, Reader, Compose, Week }
+@derive(Copy, Eq, Show) pub enum Panel { None, Palette, Snooze, Search, Menu, Event, Settings }
 
 pub enum Msg {
     Do(Act)
     /// A click on row `n` of the list.
     Row(u64)
-    Tab(Split)
+    Tab(u8)
     Wheel(f32)
     Query(str)
     Order(str)
+    /// A click on something drawn.
+    Tap(Tap)
+    /// The mouse moved onto something, or off it.
+    Hover(Option<Tap>)
+    /// The mouse rested there.
+    Rest
+    /// The Mac scrolled the draft by this much to keep the caret in sight.
+    Nudge(f32)
+    /// Text `k` of the page came out `h` high.
+    Tall { k: u64, h: f32 }
+    /// A field of an event.
+    Typed(Field, str)
     To(str)
     Cc(str)
+    Bcc(str)
     Subject(str)
     Body(str)
     /// Enter in a panel, or a click on its row `n`.
@@ -35,8 +63,19 @@ pub enum Msg {
 pub struct Draft {
     to: str = ""
     cc: str = ""
+    bcc: str = ""
     subject: str = ""
     body: str = ""
+    /// What is quoted under the mail. It goes along without being in the way.
+    tail: str = ""
+    /// The forwarded mail with its layout.
+    page: str = ""
+    /// Paths of files that go along.
+    files: Vec<str> = []
+    /// Files of the mail this one forwards.
+    carry: Vec<Carry> = []
+    /// Cc and Bcc are on screen.
+    wide: bool = false
     thread: u64 = 0
     reply_id: str = ""
     refs: str = ""
@@ -45,19 +84,32 @@ pub struct Draft {
 }
 
 pub enum Undo {
-    Change { ops: Vec<Op> }
+    /// The threads, what takes the change back, and whether it set a reminder.
+    Change { ids: Vec<u64>, back: Vec<Op>, nap: bool }
     Mail
+    Draft { draft: Draft }
+    Splits { splits: Vec<Split> }
+    Event
 }
 
 pub struct State {
     store: Store = Store {}
     view: Vec<u32> = []
-    split: Split = .Important
+    split: u8 = IMPORTANT
+    prefs: Prefs = Prefs {}
+    /// The choices have to be written down.
+    new_prefs: bool = false
+    /// The colours for the night.
+    dark: bool = false
+    /// Which tab is being changed in Settings, and what is typed for it.
+    edit: Option<u64> = .None
+    edit_name: str = ""
+    edit_rule: str = ""
     cur: u64 = 0
     /// How far the list is scrolled, in points.
     off: f32 = 0.0
-    w: f32 = 1100.0
-    h: f32 = 734.0
+    w: f32 = 1440.0
+    h: f32 = 900.0
     screen: Screen = .List
     panel: Panel = .None
     pick: u64 = 0
@@ -65,6 +117,8 @@ pub struct State {
     order: str = ""
     /// Threads Gmail found for the search in `query`.
     found: Vec<u64> = []
+    only: Option<Only> = .None
+    going: bool = false
     marks: Vec<u64> = []
     /// The open thread, and the last few opened ones.
     reading: u64 = 0
@@ -72,13 +126,34 @@ pub struct State {
     asked: Vec<u64> = []
     failed: str = ""
     quotes: bool = false
+    /// Which letters of the open thread are unfolded, and which one the keys are on.
+    spread: Vec<u64> = []
+    at_letter: u64 = 0
+    /// How far the open thread is scrolled, and how high its texts came out.
+    read_off: f32 = 0.0
+    tall: Vec<(u64, f32)> = []
+    nudged: f32 = 0.0
+    /// What the mouse is on, and whether it has rested there.
+    hover: Option<Tap> = .None
+    tip: bool = false
+    /// A click just did this; its key is shown for a while.
+    hint: Option<Act> = .None
+    hint_until: u32 = 0u32
+    recent: Vec<str> = []
+    labels: Vec<str> = []
+    cal: Week = Week {}
     draft: Draft = Draft {}
     from_reader: bool = false
     outbox: Option<Outgoing> = .None
     send_at: u32 = 0u32
     sending: bool = false
     quitting: bool = false
-    warned: bool = false
+    /// Until when a second Quit drops the draft.
+    warned: u32 = 0u32
+    /// Mail that could not be sent while another draft was open.
+    parked: Vec<Outgoing> = []
+    /// The next page of the search.
+    more: str = ""
     /// What the toast says can be undone.
     offer: bool = false
     pending: Vec<Op> = []
@@ -95,37 +170,48 @@ pub struct State {
     /// Wall clock in seconds, and the local zone's offset.
     now: u32 = 0u32
     zone: i64 = 0
+    /// When the offset changes, and to what, a few years back and ahead.
+    shifts: Vec<(u32, i64)> = []
     // Work for the loop around this.
     inbox_jobs: Vec<Job> = []
     person_jobs: Vec<Job> = []
     /// The text field that should have the keyboard, with its text from here.
     focus: Option<Field> = .None
-    /// Pages the open thread should scroll.
-    pages: i32 = 0i32
     /// What to do once the thread being opened is here.
     then: Option<Act> = .None
     /// The open thread has to be set again.
     layout: bool = true
     save: bool = false
     visit: str = ""
+    /// Ask the Mac for files to send.
+    pick_files: bool = false
     quit: bool = false
+    /// The second account's own copy of all this has it set.
+    second: bool = false
+    /// There are two accounts, and the address of the one not on screen.
+    pair: bool = false
+    mate: str = ""
+    /// Show the other account.
+    swap: bool = false
+    /// What the other account has to say.
+    alarm: str = ""
 }
 
 @derive(Copy, Eq, Show) pub enum SignIn { No, Client, Ask, Browser }
 
 pub struct Opened { id: u64, hist: u64, letters: Vec<Letter> }
 
-pub const ROW: f32 = 40.0
-pub const TOP: f32 = 64.0
-pub const FOOT: f32 = 30.0
+pub const ROW: f32 = 43.0
+pub const TOP: f32 = 135.0
 const UNDO_SECONDS: u32 = 10u32
 
-pub fn State.list_height(s: State) -> f32 { std.num.max(s.h - TOP - FOOT, ROW) }
+pub fn State.list_height(s: State) -> f32 { std.num.max(s.h - TOP, ROW) }
 /// The thread under the cursor.
 pub fn State.cursor(s: State) -> Option<Row> { if s.cur < s.view.len() { .Some(s.store.rows[s.view[s.cur].to_u64()]) } else { .None } }
 /// The thread a key acts on: the open one in the reader, even when a sync took it out of the list.
 pub fn State.current(s: State) -> Option<Row> {
-    if s.screen != .Reader { return s.cursor() }
+    if s.screen == .List { return s.cursor() }
+    if s.screen != .Reader && !s.answering() { return .None }
     if s.store.find(s.reading) is .Some(i) { .Some(s.store.rows[i]) } else { .None }
 }
 pub fn State.searching(s: State) -> bool { s.query.trim().len > 0 }
@@ -157,7 +243,14 @@ fn State.follow(mut s: State, id: u64) {
 fn State.relist(mut s: State, id: u64) {
     let query = s.query.trim().clone()
     let view = std.mem.take(mut s.view)
-    if s.found.len() > 0 && query.len > 0 {
+    if s.only is .Some(o) {
+        view.clear()
+        for i in 0..s.store.rows.len() {
+            let r = s.store.rows[i]
+            let fits = match o { .Unread => r.has(INBOX) && r.has(UNREAD) && !r.asleep(), .Starred => r.has(STARRED), .Asleep => r.asleep() }
+            if fits { view.push(i.to_u32()) }
+        }
+    } else if s.found.len() > 0 && query.len > 0 {
         view.clear()
         for i in 0..s.store.rows.len() { if has_id(s.found, s.store.rows[i].id) { view.push(i.to_u32()) } }
     } else { s.store.pick(s.split, query, mut view) }
@@ -193,8 +286,16 @@ fn State.say(mut s: State, text: str) {
 fn State.move_to(mut s: State, at: u64) {
     if s.view.len() == 0 { return }
     s.cur = std.num.min(at, s.view.len() - 1)
+    s.find_more()
     s.keep_in_view()
     if s.screen == .Reader { s.read_current() } else { s.prefetch() }
+}
+
+/// Near the end of what a search found, ask for the next fifty.
+fn State.find_more(mut s: State) {
+    let below = std.num.max((s.off + s.list_height()) / ROW, s.cur.to_f32()).to_u64() + 10
+    if s.more.len == 0 || !s.linked || below < s.view.len() { return }
+    s.person_jobs.push(.Find { query: s.query.trim().clone(), page: std.mem.take(mut s.more) })
 }
 
 /// Ask for the thread under the cursor before it is opened, so opening it is instant.
@@ -216,14 +317,56 @@ fn State.want(mut s: State, r: Row) {
 
 fn State.read_current(mut s: State) {
     let .Some(r) = s.cursor() else { s.screen = .List; return }
+    s.open_row(r)
+}
+
+fn State.open_row(mut s: State, r: Row) {
     s.screen = .Reader
     s.reading = r.id
     s.quotes = false
     s.failed = ""
     s.layout = true
+    s.unfold()
     s.want(r)
     if r.has(UNREAD) { s.change(r.id, .Read) }
     if s.cur + 1 < s.view.len() { let next = s.store.rows[s.view[s.cur + 1].to_u64()]; s.want(next) }
+}
+
+/// Open the last letter of the thread and fold the rest.
+fn State.unfold(mut s: State) {
+    s.spread.clear()
+    s.tall.clear()
+    s.read_off = 0.0
+    let .Some(o) = s.letters() else { return }
+    let n = s.opened[o].letters.len()
+    if n == 0 { return }
+    s.at_letter = n - 1
+    s.spread.push(n - 1)
+    if n > 5 { s.read_off = (n - 4).to_f32() * FOLD }
+}
+
+fn State.clamp_page(mut s: State) {
+    let (_, h) = s.page()
+    s.read_off = clamp(s.read_off, h - (s.h - s.top()))
+}
+
+/// Bring letter `i` near the top of the page.
+fn State.show_letter(mut s: State, i: u64) {
+    s.at_letter = i
+    let (blocks, _) = s.page()
+    for b in blocks {
+        if b.part == Part.Head(i) || b.part == Part.Folded(i) {
+            if b.y < s.read_off || b.y > s.read_off + (s.h - s.top()) * 0.6 { s.read_off = std.num.max(b.y - 60.0, 0.0) }
+        }
+    }
+    s.clamp_page()
+}
+
+fn State.toggle(mut s: State, i: u64) {
+    let had = s.spread.len()
+    s.spread.retain { k => k != i }
+    if s.spread.len() == had { s.spread.push(i) }
+    s.show_letter(i)
 }
 
 /// Change a thread now and tell Gmail after.
@@ -245,11 +388,14 @@ fn State.act_on(mut s: State, kind: Kind) {
     let ids = s.targets()
     if ids.len() == 0 { return }
     let ops: Vec<Op> = []
-    for id in ids { s.change(id, kind); ops.push(Op { id, kind }) }
-    s.undo.push(.Change { ops })
+    for id in ids {
+        if s.store.find(id) is .Some(i) { for k in s.store.rows[i].back(kind) { ops.push(Op { id, kind: k }) } }
+        s.change(id, kind)
+    }
+    s.undo.push(.Change { ids: ids.clone(), back: ops, nap: false })
     s.say(if ids.len() > 1 { "${kind.done()}: ${ids.len()} threads" } else { kind.done() })
     s.offer = true
-    s.after_leaving(kind is .Archive | .Trash)
+    s.after_leaving(kind is .Archive | .Trash | .Spam)
 }
 
 /// Threads that left the list: the cursor stays where it was, on the next one.
@@ -264,17 +410,19 @@ pub fn State.snooze(mut s: State, until: u32) {
     let ids = s.targets()
     let ops: Vec<Op> = []
     for id in ids {
+        if s.store.find(id) is .Some(i) { for k in s.store.rows[i].back(.Archive) { ops.push(Op { id, kind: k }) } }
         s.change(id, .Archive)
-        ops.push(Op { id, kind: .Archive })
         if s.store.find(id) is .Some(i) { s.store.rows[i].snooze = until }
     }
     s.panel = .None
     if ids.len() == 0 { return }
-    s.undo.push(.Change { ops })
-    s.say("Snoozed until ${when_long(until, s.zone)}")
+    s.undo.push(.Change { ids: ids.clone(), back: ops, nap: true })
+    s.say("Reminder set for ${when_long(until, s.zone_at(until))}")
     s.offer = true
     s.after_leaving(true)
 }
+
+fn State.mark_here(mut s: State) { if s.cursor() is .Some(r) { if !has_id(s.marks, r.id) { s.marks.push(r.id) } } }
 
 /// Bring back what is due.
 fn State.wake_snoozed(mut s: State) {
@@ -293,12 +441,10 @@ fn State.undo_last(mut s: State) {
     // A mail that has not left yet comes back first, whatever was done since: the toast promises it.
     if s.outbox is .Some(m) {
         if s.draft.touched { s.say("Finish or discard your draft first"); return }
-        s.draft = Draft.of(m)
+        s.resume(Draft.of(m))
         s.outbox = .None
         s.undo.retain { u => u is .Mail == false }
         s.quitting = false
-        s.screen = .Compose
-        s.focus = .Some(.Body)
         s.say("Not sent")
         return
     }
@@ -306,14 +452,17 @@ fn State.undo_last(mut s: State) {
     match move last {
         .None => s.say("Nothing to undo")
         .Some(.Mail) => s.say("Already sent")
-        .Some(.Change { ops }) => {
-            let first: u64 = if ops.len() > 0 { ops[0].id } else { 0 }
-            for op in ops {
-                s.change(op.id, op.kind.inverse())
-                // Gmail takes a thread out of the trash but not back to the inbox.
-                if op.kind is .Trash { s.change(op.id, .Unarchive) }
-                if s.store.find(op.id) is .Some(i) { s.store.rows[i].snooze = 0u32 }
-            }
+        .Some(.Event) => s.say("An event cannot be brought back")
+        .Some(.Splits { splits }) => { s.prefs.splits = move splits; s.new_prefs = true; s.edit = .None; s.sort_again(); s.say("Undone") }
+        .Some(.Draft { draft }) => {
+            if s.draft.touched { s.undo.push(.Draft { draft }); s.say("Finish or discard your draft first"); return }
+            s.resume(move draft)
+            s.say("Draft restored")
+        }
+        .Some(.Change { ids, back, nap }) => {
+            let first: u64 = if ids.len() > 0 { ids[0] } else { 0 }
+            for op in back { s.change(op.id, op.kind) }
+            if nap { for id in ids { if s.store.find(id) is .Some(i) { s.store.rows[i].snooze = 0u32 } } }
             s.toast = "Undone"; s.offer = false
             s.toast_until = s.now + 2u32
             if s.screen == .Reader { s.screen = .List }
@@ -322,13 +471,33 @@ fn State.undo_last(mut s: State) {
     }
 }
 
+/// Go on with a draft, under its thread when it is a reply.
+fn State.resume(mut s: State, move d: Draft) {
+    s.draft = move d
+    if s.draft.thread != 0 && s.draft.thread != s.reading {
+        if s.store.find(s.draft.thread) is .Some(i) { let r = s.store.rows[i]; s.open_row(r) }
+    }
+    s.from_reader = s.draft.thread != 0
+    s.screen = .Compose
+    s.panel = .None
+    s.layout = true
+    s.focus = .Some(.Body)
+}
+
+/// Start a mail to an address that was clicked.
+pub fn State.write_to(mut s: State, to: str) {
+    let end = seek(to, "?") ?? to.len
+    s.compose(.New)
+    if s.draft.to.len == 0 { s.draft.to = unescape_link(to[0..end]); s.focus = .Some(.Subject) }
+}
+
 fn Draft.of(m: Outgoing) -> Draft {
-    Draft { to: m.to.clone(), cc: m.cc.clone(), subject: m.subject.clone(), body: m.body.clone(), thread: m.thread, reply_id: m.reply_id.clone(), refs: m.refs.clone(), touched: true }
+    Draft { to: m.to.clone(), cc: m.cc.clone(), bcc: m.bcc.clone(), subject: m.subject.clone(), body: m.body.clone(), tail: m.tail.clone(), page: m.page.clone(), files: m.files.clone(), carry: m.carry.clone(), wide: m.cc.len + m.bcc.len > 0, thread: m.thread, reply_id: m.reply_id.clone(), refs: m.refs.clone(), touched: true }
 }
 
 pub fn Draft.mail(d: Draft) -> Outgoing {
     Outgoing {
-        to: d.to.clone(), cc: d.cc.clone(), subject: d.subject.clone(), body: d.body.clone()
+        to: d.to.clone(), cc: d.cc.clone(), bcc: d.bcc.clone(), subject: d.subject.clone(), body: d.body.clone(), tail: d.tail.clone(), page: d.page.clone(), files: d.files.clone(), carry: d.carry.clone()
         thread: d.thread, reply_id: d.reply_id.clone(), refs: d.refs.clone()
     }
 }
@@ -336,14 +505,19 @@ pub fn Draft.mail(d: Draft) -> Outgoing {
 @derive(Copy, Eq) enum Answer { New, Reply, All, Forward }
 
 fn State.compose(mut s: State, kind: Answer) {
-    s.from_reader = s.screen == .Reader
+    s.from_reader = s.screen == .Reader || s.answering()
+    if s.screen == .Compose && kind == .New && s.draft.touched { return }
+    if !s.draft.touched && s.parked.len() > 0 && kind == .New {
+        let m = s.parked[0].clone()
+        let _ = try s.parked.remove(0)
+        s.resume(Draft.of(m))
+        return
+    }
     if s.draft.touched {
         // One draft at a time, and never lose one.
         if kind != .New { s.say("Finish or discard this draft first") }
-        s.screen = .Compose
-        s.panel = .None
-        s.layout = true
-        s.focus = .Some(.Body)
+        let d = std.mem.replace(mut s.draft, Draft {})
+        s.resume(move d)
         return
     }
     let d = Draft {}
@@ -356,26 +530,36 @@ fn State.compose(mut s: State, kind: Answer) {
         let .Some(o) = s.letters() else { s.then = .Some(match kind { .Reply => .Reply, .All => .ReplyAll, _ => .Forward }); return }
         let all = s.opened[o].letters.clone()
         if all.len() == 0 { return }
-        let l = all[all.len() - 1].clone()
+        let l = all[std.num.min(s.at_letter, all.len() - 1)].clone()
         let subject: str = ""
         if s.store.find(s.reading) is .Some(i) { subject.push(s.store.subject(s.store.rows[i])) }
         if kind == .Forward {
             d.subject = with_mark("Fwd: ", subject)
-            d.body = "\n\n---------- Forwarded message ---------\nFrom: ${l.from} <${l.email}>\nDate: ${when_long(l.ts, s.zone)}\nSubject: ${subject}\nTo: ${l.to}\n\n${l.text}"
+            for f in l.files { d.carry.push(Carry { mail: l.id.clone(), file: f.clone() }) }
+            d.page = l.html.clone()
+            d.tail = "\n\n---------- Forwarded message ---------\nFrom: ${l.from} <${l.email}>\nDate: ${when_long(l.ts, s.zone_at(l.ts))}\nSubject: ${subject}\nTo: ${l.to}\n\n${bare(l.text)}"
         } else {
             d.subject = with_mark("Re: ", subject)
-            d.to = if l.mine { l.to.clone() } else if l.reply_to.len > 0 { l.reply_to.clone() } else { l.email.clone() }
+            d.to = if l.mine { l.to.clone() } else if l.reply_to.len > 0 { l.reply_to.clone() } else { with_name(l.from, l.email) }
             if kind == .All { d.cc = if l.mine { l.cc.clone() } else { others(l, s.me) } }
             d.thread = s.reading
             d.reply_id = l.message_id.clone()
             d.refs = l.refs.clone()
-            d.body = "\n\nOn ${when_long(l.ts, s.zone)}, ${l.from} <${l.email}> wrote:\n${quoted(l.text)}"
+            d.tail = "\n\nOn ${when_long(l.ts, s.zone_at(l.ts))}, ${l.from} <${l.email}> wrote:\n${quoted(bare(l.text))}"
         }
     }
     s.draft = move d
     s.screen = .Compose
     s.panel = .None
     s.focus = .Some(if kind is .Reply | .All { .Body } else { .To })
+    s.tall.retain { t => t.0 != WRITE }
+    if s.answering() {
+        // The reply is under the last letter: go there.
+        if s.letters() is .Some(o) { let last = s.opened[o].letters.len() - 1; s.at_letter = last; if !has_id(s.spread, last) { s.spread.push(last) } }
+        let (_, h) = s.page()
+        s.read_off = h
+        s.clamp_page()
+    } else { s.read_off = 0.0 }
 }
 
 fn with_mark(mark: str, subject: str) -> str {
@@ -392,11 +576,11 @@ fn quoted(t: str) -> str {
 fn others(l: Letter, me: str) -> str {
     let seen: Vec<str> = [small(me), small(l.email), small(address_of(l.reply_to))]
     let out: str = ""
-    for part in std.text.split("${l.to},${l.cc}", ",") {
+    for part in split_list("${l.to},${l.cc}") {
         let a = small(address_of(part))
         if !a.contains("@") || seen.contains(a) { continue }
         if out.len > 0 { out.push(", ") }
-        out.push(a)
+        out.push(part.trim())
         seen.push(move a)
     }
     out
@@ -405,15 +589,21 @@ fn others(l: Letter, me: str) -> str {
 fn State.queue_mail(mut s: State) {
     if !good_recipients(s.draft.to) { s.say("Check the To address"); return }
     if s.draft.cc.trim().len > 0 && !good_recipients(s.draft.cc) { s.say("Check the Cc address"); return }
+    if s.draft.bcc.trim().len > 0 && !good_recipients(s.draft.bcc) { s.say("Check the Bcc address"); return }
     if s.outbox is .Some(_) || s.sending { s.say("Still sending the last one"); return }
     if !s.linked { s.say("Sign in first"); return }
-    s.outbox = .Some(s.draft.mail())
+    let m = s.draft.mail()
+    if s.prefs.sign { m.sign = s.prefs.signature.clone() }
+    s.outbox = .Some(move m)
     s.send_at = s.now + UNDO_SECONDS
     s.undo.push(.Mail)
     s.toast = ""
     s.draft = Draft {}
     s.leave_compose()
+    s.unpark()
 }
+/// The draft is gone: say so when another mail still waits to be fixed.
+fn State.unpark(mut s: State) { if s.parked.len() > 0 { s.trouble = "The mail to ${s.parked[0].to} was not sent. Press C to go on with it." } else if s.alarm.len > 0 { s.trouble = s.alarm.clone() } }
 
 fn State.leave_compose(mut s: State) { s.screen = if s.from_reader { .Reader } else { .List }; s.layout = true }
 
@@ -424,55 +614,119 @@ fn State.flush_mail(mut s: State, now: bool) {
     if move m is .Some(mail) { s.sending = true; s.person_jobs.push(.Send { mail }) }
 }
 
-/// Everything the palette offers: what it does, its name and its key.
-pub const ORDERS: [(Act, str, str); 22] = [
-    (.Done, "Mark done", "E"), (.Snooze, "Snooze", "H"), (.Reply, "Reply", "R"), (.ReplyAll, "Reply all", "A")
-    (.Forward, "Forward", "F"), (.Compose, "Compose", "C"), (.Search, "Search", "/"), (.Undo, "Undo", "Z")
-    (.Trash, "Move to trash", "#"), (.Star, "Star or unstar", "S"), (.Read, "Mark read or unread", "U"), (.Mark, "Select", "X")
-    (.NextSplit, "Next split", "Tab"), (.PrevSplit, "Previous split", "Shift Tab"), (.Top, "Go to top", "G"), (.Bottom, "Go to bottom", "Shift G")
-    (.Quotes, "Show or hide quoted text", "O"), (.Browser, "Open in Gmail", "B"), (.Refresh, "Check for new mail", "Cmd R")
-    (.SignIn, "Sign in to Google", ""), (.Discard, "Discard draft", ""), (.Quit, "Quit BloodHuman", "Cmd Q")
+/// Everything the commands offer: what it does, its name, its key and its icon.
+pub const ORDERS: [(Act, str, str, Icon); 55] = [
+    (.Done, "Mark Done", "E", .Check), (.Snooze, "Remind Me", "H", .Clock), (.Star, "Star", "S", .Star), (.Reply, "Reply", "R", .Reply), (.ReplyAll, "Reply All", "↵", .ReplyAll)
+    (.Forward, "Forward", "F", .Forward), (.Compose, "Compose", "C", .Compose), (.Search, "Search", "/", .Search), (.Undo, "Undo", "Z", .Undo), (.Trash, "Trash", "#", .Bin)
+    (.Read, "Mark Read or Unread", "U", .Eye), (.Mark, "Select Conversation", "X", .Check), (.MarkAll, "Select All Conversations", "⌘ ⇧ A", .Check), (.NotDone, "Mark Not Done", "⇧ E", .Undo)
+    (.Spam, "Mark Spam", "!", .Stop), (.Unsubscribe, "Unsubscribe", "", .Stop), (.Send, "Send", "⌘ ↵", .Go), (.SendDone, "Send and Mark Done", "⌘ ⇧ ↵", .Check), (.Attach, "Attach", "⌘ ⇧ U", .Clip)
+    (.Whom, "Add Cc or Bcc", "⌘ ⇧ C", .People), (.Discard, "Discard Draft", "⌘ ,", .Bin), (.Week, "Open Calendar", "2", .Calendar), (.Mail, "Open Mail", "1", .Mail), (.NewEvent, "Create Event", "B", .Calendar)
+    (.Today, "Go to Today", "T", .Calendar), (.Inbox, "Go to Important", "G I", .Go), (.GoNews, "Go to News", "G N", .Go), (.GoOther, "Go to Other", "G O", .Go), (.OnlyStarred, "Go to Starred", "G S", .Star), (.AllDrafts, "Go to Drafts", "G D", .File)
+    (.AllSent, "Go to Sent", "G T", .Go), (.AllDone, "Go to Done", "G E", .Check), (.Reminders, "Go to Reminders", "G H", .Clock), (.AllSpam, "Go to Spam", "G !", .Stop), (.AllTrash, "Go to Trash", "G #", .Bin), (.AllMail, "Go to All Mail", "G A", .Mail)
+    (.OnlyUnread, "Show Unread", "⇧ U", .Eye), (.NextSplit, "Next Split Inbox", "tab", .Right), (.PrevSplit, "Previous Split Inbox", "⇧ tab", .Left), (.Top, "Go to Top", "G G", .Up), (.Bottom, "Go to Bottom", "⇧ G", .Down)
+    (.Fold, "Expand Message", "O", .Down), (.FoldAll, "Expand All Messages", "⇧ O", .Down), (.NextLetter, "Next Message", "N", .Down), (.PrevLetter, "Previous Message", "P", .Up), (.Quotes, "Show Quoted Text", ".", .Notes)
+    (.Browser, "Open in Gmail", "⇧ B", .Out), (.Refresh, "Check for New Mail", "⌘ R", .Undo), (.Menu, "Open Menu", "M", .Menu), (.SignIn, "Sign in to Google", "", .People)
+    (.Swap, "Switch Account", "⌃ 1 ⌃ 2", .People), (.Second, "Add Account", "", .Plus), (.Settings, "Settings", "⌘ ,", .Menu)
+    (.DropFiles, "Remove Attachments", "", .Clip), (.Quit, "Quit BloodHuman", "⌘ Q", .Close)
 ]
 
 pub fn State.orders(s: State) -> Vec<u64> {
     let q = small(s.order.trim())
     let out: Vec<u64> = []
+    let on_thread = s.targets().len() > 0
     for i in 0..ORDERS.len() {
-        let (act, name, _) = ORDERS[i]
-        if act is .Discard && s.screen != .Compose { continue }
-        if holds(std.bytes.of_str(name), std.bytes.of_str(q)) { out.push(i) }
+        let (act, name, _, _) = ORDERS[i]
+        if !on_thread && act is .Done | .NotDone | .Snooze | .Star | .Reply | .ReplyAll | .Forward | .Trash | .Read | .Mark | .Spam | .Unsubscribe | .Browser { continue }
+        if act is .Discard | .Send | .SendDone | .Attach | .Whom | .DropFiles && s.screen != .Compose { continue }
+        if act is .Swap && !s.pair || act is .Second && s.pair { continue }
+        if act is .Today && s.screen != .Week || act is .Fold | .FoldAll | .NextLetter | .PrevLetter | .Quotes && s.screen != .Reader { continue }
+        if holds(std.bytes.of_str(name), std.bytes.of_str(q)) || q.len > 1 && act.also().contains(q) { out.push(i) }
     }
     out
 }
-
-pub const NAPS: [str; 5] = ["In three hours", "In the evening", "Tomorrow", "This weekend", "Next week"]
+/// Other words people look for.
+fn Act.also(a: Act) -> str {
+    match a { .Done => "archive", .NotDone => "unarchive move to inbox", .Snooze => "snooze later", .Trash => "delete", .Compose => "new mail message write", .Read => "unread", .Week => "events", .Attach => "file add", .Discard => "delete draft", .SignIn => "log in account", .Settings => "preferences dark mode light theme signature tabs splits pictures rules", .Refresh => "sync reload", .Browser => "browser", .Search => "find", _ => "" }
+}
 
 fn State.close_panel(mut s: State) {
-    if s.panel == .Search { s.query = ""; s.found.clear(); s.cur = 0; s.off = 0.0; s.relist(0) }
+    if s.panel == .Search { s.look_for("", .None) }
     s.panel = .None
+}
+
+/// List what `query` finds, or the split again when it is empty.
+fn State.look_for(mut s: State, query: str, only: Option<Only>) {
+    s.query = query.clone()
+    s.only = only
+    s.found.clear()
+    s.more = ""
+    s.marks.clear()
+    s.cur = 0
+    s.off = 0.0
+    s.relist(0)
+}
+
+/// Go to a list. `only` makes it from what is on this Mac; without it Gmail is asked.
+fn State.go(mut s: State, query: str, only: Option<Only>) {
+    s.screen = .List
+    s.panel = .None
+    s.look_for(query, only)
+    if only is .None { s.find_all() }
+}
+
+fn State.find_all(mut s: State) {
+    if !s.searching() || !s.linked { return }
+    s.only = .None
+    s.person_jobs.push(.Find { query: s.query.trim().clone(), page: "" })
+    s.say("Searching all mail")
 }
 
 pub fn on(mut s: State, move msg: Msg) {
     match move msg {
-        .Do(act) => { s.then = .None; s.run(act) }
+        .Do(act) => { s.then = .None; s.going = act == .Go; s.run(act) }
         .Row(n) => { s.cur = std.num.min(n, s.view.len().saturating_sub(1)); s.read_current() }
         .Tab(split) => s.show_split(split)
-        .Wheel(dy) => s.off = clamp(s.off + dy, s.view.len().to_f32() * ROW - s.list_height())
-        .Query(q) => if q != s.query { s.query = move q; s.found.clear(); s.cur = 0; s.off = 0.0; s.relist(0) }
+        .Tap(t) => s.tap(t)
+        .Hover(t) => {
+            s.tip = false
+            s.hover = t
+            // The mouse picks the row it is on, at once.
+            if t is .Some(.Row(n)) && s.screen == .List && s.panel == .None && n < s.view.len() { if s.cur != n { s.cur = n; s.prefetch() } }
+            if t is .Some(.Pick(n)) && s.panel is .Palette | .Snooze { s.pick = n }
+            if t is .Some(.Menu(n)) { s.pick = n }
+        }
+        .Rest => s.tip = true
+        .Tall { k, h } => {
+            let was = s.height(k)
+            let known = false
+            for i in 0..s.tall.len() { if s.tall[i].0 == k { s.tall[i].1 = h; known = true } }
+            if !known { s.tall.push((k, h)) }
+            // While a reply grows, the page follows it.
+            if k == WRITE && s.answering() && h > was { s.read_off += std.num.max(h - std.num.max(was, 60.0) - s.nudged, 0.0) }
+            if k == WRITE { s.nudged = 0.0 }
+            s.clamp_page()
+        }
+        .Nudge(by) => { s.read_off = std.num.max(s.read_off + by, 0.0); s.nudged = by }
+        .Typed(f, x) => if f == .SplitName { s.edit_name = move x } else if f == .SplitRule { s.edit_rule = move x } else { s.cal.typed(f, x) }
+        .Wheel(dy) => if s.screen == .Week { s.cal.off = clamp(s.cal.off + dy, 24.0 * HOUR - (s.h - s.grid_top())) }
+            else if s.screen != .List { s.read_off += dy; s.clamp_page() } else { s.off = clamp(s.off + dy, s.view.len().to_f32() * ROW - s.list_height()); s.find_more() }
+        .Query(q) => if q != s.query { s.look_for(q, .None) }
         .Order(q) => if q != s.order { s.order = move q; s.pick = 0 }
         .To(x) => if x != s.draft.to { s.draft.to = move x; s.draft.touched = true }
         .Cc(x) => if x != s.draft.cc { s.draft.cc = move x; s.draft.touched = true }
+        .Bcc(x) => if x != s.draft.bcc { s.draft.bcc = move x; s.draft.touched = true }
         .Subject(x) => if x != s.draft.subject { s.draft.subject = move x; s.draft.touched = true }
         .Body(x) => if x != s.draft.body { s.draft.body = move x; s.draft.touched = true }
         .PanelMove(down) => {
-            let n = if s.panel == .Snooze { NAPS.len() } else { s.orders().len() }
+            let n = if s.panel == .Snooze { s.naps().len() } else if s.panel == .Menu { MENU.len() + s.labels.len() } else { s.orders().len() }
             if n > 0 { s.pick = if down { (s.pick + 1) % n } else { (s.pick + n - 1) % n } }
         }
         .Pick(which) => s.pick_row(which ?? s.pick)
-        .Size { w, h } => { s.w = w; s.h = h; s.keep_in_view() }
+        .Size { w, h } => { s.w = w; s.h = h; s.keep_in_view(); s.tall.clear() }
         .Tick => {
             s.wake_snoozed()
             s.flush_mail(false)
+            if s.hint is .Some(_) && s.now >= s.hint_until { s.hint = .None }
             if s.toast.len > 0 && s.now >= s.toast_until { s.toast = "" }
             // Not only when linked: a start without a network has to try again by itself.
             if s.sign_in == .No && !s.busy && s.now >= s.synced + 30u32 { s.refresh() }
@@ -483,18 +737,65 @@ pub fn on(mut s: State, move msg: Msg) {
 
 fn State.pick_row(mut s: State, n: u64) {
     match s.panel {
-        .Snooze => s.snooze(nap(n, s.now, s.zone))
+        .Snooze => { let all = s.naps(); if n < all.len() { s.snooze(all[n].1) } }
+        .Menu => {
+            s.panel = .None
+            if n < MENU.len() { s.run(MENU[n].1) }
+            else if n < MENU.len() + s.labels.len() { let l = s.labels[n - MENU.len()].clone(); s.go("label:${with_dashes(l)}", .None) }
+        }
         .Palette => {
             let shown = s.orders()
             s.panel = .None
-            if n < shown.len() { let (act, _, _) = ORDERS[shown[n]]; s.run(act) }
+            if n < shown.len() { let (act, _, _, _) = ORDERS[shown[n]]; s.run(act) }
         }
         .Search => {
             // The local match is already on screen; ask Gmail for the rest.
-            if s.searching() && s.linked { s.person_jobs.push(.Find { query: s.query.trim().clone() }); s.say("Searching all mail") }
+            s.find_all()
             s.panel = .None
+            let q = s.query.trim().clone()
+            if q.len > 0 { s.recent.retain { w => w != q }; let _ = try s.recent.insert(0, q); s.recent.truncate(14) }
         }
-        .None => {}
+        .None | .Event | .Settings => {}
+    }
+}
+
+/// Gmail writes a label's spaces as dashes when it is searched for.
+fn with_dashes(t: str) -> str { let out: str = ""; for c in t.chars() { if c == ' ' || c == '/' { out.push("-") } else { out.push_char(c) } }; out }
+
+/// Something drawn was clicked.
+fn State.tap(mut s: State, t: Tap) {
+    s.tip = false
+    match t {
+        .Row(n) => { s.cur = std.num.min(n, s.view.len().saturating_sub(1)); s.read_current() }
+        .Tab(split) => s.show_split(split)
+        .Pick(n) | .Menu(n) => s.pick_row(n)
+        .Letter(i) => s.toggle(i)
+        .Word(i) => if i < s.recent.len() { let q = s.recent[i].clone(); s.look_for(q, .None); s.pick_row(0) }
+        .Thread(id) => if s.store.find(id) is .Some(i) {
+            let r = s.store.rows[i]
+            s.split = r.split
+            s.look_for("", .None)
+            s.relist(id)
+            s.open_row(r)
+        }
+        .File(n) => if s.letters() is .Some(o) {
+            let l = s.opened[o].letters[n / 100].clone()
+            if n % 100 < l.files.len() { s.say("Opening ${l.files[n % 100].name}"); s.person_jobs.push(.Fetch { mail: l.id, file: l.files[n % 100].clone() }) }
+        }
+        .Drop(n) => {
+            if n < s.draft.files.len() { let _ = try s.draft.files.remove(n) } else { let _ = try s.draft.carry.remove(n - s.draft.files.len()) }
+            s.draft.touched = true
+        }
+        .Set(n) => s.set(n)
+        .Answer(n) => { s.at_letter = n / 3; s.tap(.Do(TOOLS[n % 3].1)) }
+        .Slot(at) => s.new_event(at.to_u64())
+        .Event(i) => { s.cal.seen = .Some(i); s.cal.sure = false; s.panel = .Event }
+        .Day(d) => { s.cal.day = d; s.load_week() }
+        .Do(a) => {
+            on(mut s, .Do(a))
+            // Teach the key, but not over a toast's own button.
+            if !(a is .Undo | .Hush | .Menu | .Back | .Send | .Discard | .Whom | .Quotes | .SaveEvent | .DropEvent | .JoinEvent | .PrevWeek | .NextWeek | .DropFiles) { s.hint = .Some(a); s.hint_until = s.now + 4u32 }
+        }
     }
 }
 
@@ -505,15 +806,11 @@ pub fn State.refresh(mut s: State) {
     s.inbox_jobs.push(.Refresh { known })
 }
 
-fn State.show_split(mut s: State, split: Split) {
-    if s.searching() { s.query = ""; s.found.clear() }
+fn State.show_split(mut s: State, split: u8) {
     s.split = split
     s.screen = .List
     s.panel = .None
-    s.marks.clear()
-    s.cur = 0
-    s.off = 0.0
-    s.relist(0)
+    s.look_for("", .None)
     s.prefetch()
 }
 
@@ -523,20 +820,27 @@ fn State.run(mut s: State, act: Act) {
     match act {
         .Down => s.move_to(s.cur + 1)
         .Up => s.move_to(s.cur.saturating_sub(1))
-        .PageDown => if reading { s.pages += 1i32 } else { s.move_to(s.cur + page) }
-        .PageUp => if reading { s.pages -= 1i32 } else { s.move_to(s.cur.saturating_sub(page)) }
+        .PageDown => if reading { s.read_off += (s.h - s.top()) * 0.85; s.clamp_page() } else { s.move_to(s.cur + page) }
+        .PageUp => if reading { s.read_off -= (s.h - s.top()) * 0.85; s.clamp_page() } else { s.move_to(s.cur.saturating_sub(page)) }
         .Top => s.move_to(0)
         .Bottom => s.move_to(s.view.len().saturating_sub(1))
         .Open => s.read_current()
         .Back => {
-            if s.panel != .None { s.close_panel() }
+            s.tip = false
+            if s.panel == .Settings && s.edit is .Some(_) { s.edit = .None } else if s.panel != .None { s.close_panel() }
+            else if s.screen == .Week { s.screen = .List }
             else if s.screen == .Compose { let kept = s.draft.touched; s.leave_compose(); if kept { s.say("Draft kept. Press C to go on with it.") } }
             else if reading { s.screen = .List; s.rebuild() }
             else if s.marks.len() > 0 { s.marks.clear() }
             else if s.searching() { s.panel = .Search; s.close_panel() }
         }
         .Done => s.act_on(.Archive)
+        .NotDone => {
+            for id in s.targets() { if s.store.find(id) is .Some(i) { if s.store.rows[i].asleep() { s.store.wake(id) } } }
+            s.act_on(.Unarchive)
+        }
         .Trash => s.act_on(.Trash)
+        .Spam => s.act_on(.Spam)
         .Star => if s.current() is .Some(r) { s.act_on(if r.has(STARRED) { .Unstar } else { .Star }) }
         .Read => if s.current() is .Some(r) { s.act_on(if r.has(UNREAD) { .Read } else { .Unread }) }
         .Mark => if s.current() is .Some(r) {
@@ -545,7 +849,57 @@ fn State.run(mut s: State, act: Act) {
             if s.marks.len() == had { s.marks.push(r.id) }
             s.move_to(s.cur + 1)
         }
-        .Snooze => if s.targets().len() > 0 { s.panel = .Snooze; s.pick = 0 }
+        .MarkDown | .MarkUp => if !reading {
+            s.mark_here()
+            s.move_to(if act == .MarkDown { s.cur + 1 } else { s.cur.saturating_sub(1) })
+            s.mark_here()
+        }
+        .MarkAll => if !reading { s.marks.clear(); for i in s.view { s.marks.push(s.store.rows[i.to_u64()].id) } }
+        .Go => {}
+        .Inbox => s.show_split(IMPORTANT)
+        .GoNews => s.show_split(s.split_for("is:news"))
+        .GoOther => s.show_split(s.split_for("is:other"))
+        .AllDrafts => if s.draft.touched || s.parked.len() > 0 { s.compose(.New) } else { s.say("No drafts") }
+        .AllSpam => s.go("in:spam", .None)
+        .AllTrash => s.go("in:trash", .None)
+        .Fold => if reading { let i = s.at_letter; s.toggle(i) }
+        .FoldAll => if reading { if s.letters() is .Some(o) {
+            let n = s.opened[o].letters.len()
+            let all = s.spread.len() == n
+            s.spread.clear()
+            for i in 0..n { if !all || i + 1 == n { s.spread.push(i) } }
+            s.clamp_page()
+        } }
+        .NextLetter => if reading { if s.letters() is .Some(o) { if s.at_letter + 1 < s.opened[o].letters.len() { let i = s.at_letter + 1; s.show_letter(i) } } }
+        .PrevLetter => if reading { let i = s.at_letter.saturating_sub(1); s.show_letter(i) }
+        .Whom => if s.screen == .Compose { s.draft.wide = !s.draft.wide || s.draft.cc.len + s.draft.bcc.len > 0; s.focus = .Some(if s.draft.wide { if s.draft.to.len > 0 { .Cc } else { .To } } else { .Body }) }
+        .Attach => if s.screen == .Compose { s.pick_files = true }
+        .DropFiles => { s.draft.files.clear(); s.draft.carry.clear() }
+        .Menu => { s.panel = if s.panel == .Menu { .None } else { .Menu }; s.pick = 0; if s.panel == .Menu && s.linked { s.person_jobs.push(.Labels) } }
+        .Hush => { s.toast = ""; s.offer = false }
+        .Unsubscribe => if s.letters() is .Some(o) && reading {
+            let link = ""
+            for l in s.opened[o].letters { if l.leave.len > 0 { link = l.leave.clone() } }
+            if link.len > 0 { s.visit = link } else { s.say("This sender gives no way to unsubscribe") }
+        }
+        .Mail => { s.screen = .List; s.panel = .None }
+        .Week => s.open_week()
+        .Today => { s.cal.day = s.today(); s.load_week() }
+        .NextWeek => { s.cal.day += 7; s.load_week() }
+        .PrevWeek => { s.cal.day -= 7; s.load_week() }
+        .NewEvent => s.new_event(s.next_slot())
+        .Settings => { s.panel = .Settings; s.edit = .None; s.tip = false }
+        .SaveSplit => s.save_split()
+        .SaveEvent => s.save_event()
+        .DropEvent => s.drop_event()
+        .JoinEvent => if s.cal.seen is .Some(i) { if i < s.cal.events.len() && s.cal.events[i].link.starts_with("https://") { s.visit = s.cal.events[i].link.clone() } }
+        .OnlyUnread => s.go("is:unread", .Some(.Unread))
+        .OnlyStarred => s.go("is:starred", .Some(.Starred))
+        .Reminders => s.go("in:snoozed", .Some(.Asleep))
+        .AllDone => s.go("in:archive", .None)
+        .AllSent => s.go("in:sent", .None)
+        .AllMail => s.go("in:all", .None)
+        .Snooze => if s.targets().len() > 0 { s.panel = .Snooze; s.pick = 0; s.order = ""; s.focus = .Some(.Order) }
         .Undo => s.undo_last()
         .Search => { s.screen = .List; s.panel = .Search; s.focus = .Some(.Search) }
         .Palette => { s.panel = .Palette; s.pick = 0; s.order = ""; s.focus = .Some(.Order) }
@@ -554,19 +908,80 @@ fn State.run(mut s: State, act: Act) {
         .ReplyAll => s.compose(.All)
         .Forward => s.compose(.Forward)
         .Send => if s.screen == .Compose { s.queue_mail() }
-        .Discard => { s.draft = Draft {}; s.leave_compose(); s.say("Draft discarded") }
-        .NextSplit => s.show_split(match s.split { .Important => .Newsletters, .Newsletters => .Other, .Other => .Important })
-        .PrevSplit => s.show_split(match s.split { .Important => .Other, .Newsletters => .Important, .Other => .Newsletters })
-        .Quotes => if reading { s.quotes = !s.quotes; s.layout = true }
+        .SendDone => if s.screen == .Compose {
+            let id = s.draft.thread
+            s.queue_mail()
+            // Only when the mail is really on its way.
+            if s.screen != .Compose && id != 0 {
+                let back: Vec<Op> = if s.store.find(id) is .Some(i) { [Op { id, kind: k } for k in s.store.rows[i].back(.Archive)] } else { [] }
+                s.change(id, .Archive)
+                s.undo.push(.Change { ids: [id], back, nap: false })
+                s.after_leaving(true)
+            }
+        }
+        .Discard => {
+            let gone = std.mem.replace(mut s.draft, Draft {})
+            s.leave_compose()
+            s.say("Draft discarded")
+            if gone.touched { s.undo.push(.Draft { draft: gone }); s.offer = true }
+            s.unpark()
+        }
+        .NextSplit => s.show_split(((s.split.to_u64() + 1) % (s.prefs.splits.len() + 1)).to_u8())
+        .PrevSplit => s.show_split(((s.split.to_u64() + s.prefs.splits.len()) % (s.prefs.splits.len() + 1)).to_u8())
+        .Quotes => if s.screen == .Compose { let more = std.mem.take(mut s.draft.tail); s.draft.page = ""; s.draft.body.push(more); s.focus = .Some(.Body) } else if reading { s.quotes = !s.quotes; s.layout = true }
         .Browser => if s.current() is .Some(r) { s.visit = "https://mail.google.com/mail/u/?authuser=${s.me}#all/${hex_id(r.id)}" }
         .Refresh => if s.sign_in == .No { s.refresh(); s.say("Checking for new mail") }
         .SignIn => { s.sign_in = .Browser; s.inbox_jobs.push(.SignIn) }
+        .First => s.swap = s.second
+        .Second => s.swap = !s.second
+        .Swap => s.swap = s.pair
         .Quit => {
-            if s.draft.touched && !s.warned { s.warned = true; s.say("You have an unsent draft. Press Cmd Q again to drop it."); return }
+            if (s.draft.touched || s.parked.len() > 0) && s.now >= s.warned { s.warned = s.now + 6u32; s.say("You have an unsent draft. Press Cmd Q again to drop it."); return }
             if s.outbox is .Some(_) { s.flush_mail(true) }
             if s.sending { s.quitting = true; s.say("Sending, then closing") } else { s.quit = true }
         }
     }
+}
+
+/// Put the other account on screen in place of this one.
+pub fn State.swap_with(mut s: State, mut o: State) {
+    s.swap = false
+    s.panel = .None
+    s.hover = .None
+    s.tip = false
+    std.mem.swap(mut s, mut o)
+    s.dark = o.dark
+    s.prefs.theme = o.prefs.theme
+    let new = !s.pair
+    s.pair = true
+    o.pair = true
+    s.mate = o.me.clone()
+    s.alarm = ""
+    s.w = o.w
+    s.h = o.h
+    s.tall.clear()
+    s.layout = true
+    s.trouble = ""
+    s.unpark()
+    if s.screen == .Compose { s.focus = .Some(.Body) }
+    if new { s.run(.SignIn) } else { s.keep_in_view(); s.say(if s.me.len > 0 { s.me.clone() } else { "Not signed in" }) }
+}
+
+/// News for the account that is not on screen. A mail that did not go out is said here too.
+pub fn State.hear_mate(mut s: State, mut o: State, move news: News) {
+    let lost = news is .NotSent { .. }
+    o.hear(move news)
+    s.mate = o.me.clone()
+    if lost { s.alarm = "A mail from ${o.me} was not sent. Press ⌃${if o.second { "2" } else { "1" }} to see it."; s.trouble = s.alarm.clone() }
+}
+
+/// Whether both accounts can close. The one on screen has already said yes.
+pub fn State.mate_quits(mut s: State, mut o: State) -> bool {
+    if !o.quit && !o.quitting { on(mut o, .Do(.Quit)) }
+    if o.quit { return true }
+    s.quit = false
+    if o.quitting { s.say("Sending, then closing") } else { s.say("There is an unsent draft in ${o.me}. Press Cmd Q again to drop it.") }
+    false
 }
 
 /// Take in what the workers found out.
@@ -578,6 +993,9 @@ pub fn State.hear(mut s: State, move news: News) {
             s.sign_in = .No
             s.trouble = ""
             for op in s.pending { s.inbox_jobs.push(.Change { op }) }
+            // The other worker has to look for the new sign-in too.
+            s.person_jobs.push(.SignIn)
+            s.person_jobs.push(.Signature)
             s.prefetch()
         }
         .NeedSignIn { client, why } => {
@@ -610,26 +1028,55 @@ pub fn State.hear(mut s: State, move news: News) {
             s.follow(was)
             if s.screen == .Reader { if s.store.find(s.reading) is .Some(i) { let r = s.store.rows[i]; s.want(r) } }
         }
-        .Synced => { s.busy = false; s.synced = s.now; s.trouble = ""; s.save = true; if s.screen == .List { s.prefetch() } }
+        .Synced => { s.busy = false; s.synced = s.now; s.trouble = ""; s.unpark(); s.save = true; if s.screen == .List { s.prefetch() } }
         .Opened { id, letters } => {
             s.asked.retain { a => a != id }
             // The same text again must not send a reader back to the top of the page.
             let same = false
             for o in s.opened { if o.id == id && o.letters == letters { same = true } }
             s.opened.retain { o => o.id != id }
-            if s.opened.len() >= 24 { let _ = try s.opened.remove(0) }
+            if s.opened.len() >= 24 {
+                // Not the one being read or answered.
+                for i in 0..s.opened.len() { let o = s.opened[i].id; if o != s.reading && o != s.draft.thread { let _ = try s.opened.remove(i); break } }
+            }
             let hist = if s.store.find(id) is .Some(i) { s.store.rows[i].hist } else { 0 }
             s.opened.push(Opened { id, hist, letters })
-            if id == s.reading { s.failed = ""; if !same { s.layout = true } }
+            if id == s.reading { s.failed = ""; if !same { s.layout = true; s.unfold() } }
         }
-        .OpenFailed { id, why } => { s.asked.retain { a => a != id }; if id == s.reading { s.failed = move why } }
-        .Found { query, ids } => {
-            if s.query.trim() == query { s.found = move ids; s.toast = ""; s.relist(0); if s.found.len() == 0 { s.say("Nothing found") } }
+        .OpenFailed { id, why } => {
+            s.asked.retain { a => a != id }
+            if id != s.reading { return }
+            // No reason: it was only passed over for newer ones.
+            if why.len == 0 { if s.store.find(id) is .Some(i) { let r = s.store.rows[i]; s.want(r) } } else { s.failed = move why }
         }
+        .Found { query, ids, next, more } => {
+            if s.query.trim() == query {
+                let was = s.here()
+                if more { for id in ids { if !has_id(s.found, id) { s.found.push(id) } } } else { s.found = move ids; s.toast = "" }
+                s.more = move next
+                s.follow(if more { was } else { 0 })
+                if s.found.len() == 0 { s.say("Nothing found") }
+            }
+        }
+        .Signature { html } => { if s.prefs.signature != html { s.prefs.signature = move html; s.new_prefs = true }; if s.panel == .Settings { s.toast = "" } }
+        .Labels { names } => s.labels = move names
+        .Saved { path } => { s.toast = ""; s.visit = move path }
+        .Events { from, events, calendars, zone } => {
+            let open: str = if s.cal.seen is .Some(i) { if i < s.cal.events.len() { s.cal.events[i].id.clone() } else { "" } } else { "" }
+            let old = s.cal.seen is .Some(_)
+            s.cal.take(from, events, calendars, zone)
+            // The open event may have another place now, or none.
+            if old {
+                s.cal.seen = .None
+                for i in 0..s.cal.events.len() { if open.len > 0 && s.cal.events[i].id == open { s.cal.seen = .Some(i) } }
+                if s.cal.seen is .None && s.panel == .Event { s.panel = .None }
+            }
+        }
+        .EventDone { why } => { if why.len > 0 { s.say(why) }; s.load_week() }
         .Settled { op } => s.settle(op)
         .Reverted { op, why } => {
             s.settle(op)
-            if s.store.find(op.id) is .Some(i) { s.store.rows[i].apply(op.kind.inverse()); s.store.rows[i].snooze = 0u32 }
+            if s.store.find(op.id) is .Some(i) { s.store.rows[i].apply(op.kind.inverse()); if op.kind is .Trash { s.store.rows[i].apply(.Unarchive) }; s.store.rows[i].snooze = 0u32 }
             s.say("Could not finish \"${op.kind.done()}\". ${why}")
             s.rebuild()
         }
@@ -638,10 +1085,7 @@ pub fn State.hear(mut s: State, move news: News) {
             s.sending = false
             s.quitting = false
             // Never lose a mail: it comes back, unless another one is being written.
-            if !s.draft.touched { s.draft = Draft.of(mail); s.screen = .Compose; s.panel = .None; s.focus = .Some(.Body) } else {
-                s.draft.body.push("\n\n[Not sent to ${mail.to}: ${mail.subject}]\n${mail.body}")
-                if s.screen == .Compose { s.focus = .Some(.Body) }
-            }
+            if s.draft.touched { s.parked.push(mail); if s.screen != .Compose { s.unpark() } } else { s.resume(Draft.of(mail)) }
             s.toast = move why; s.offer = false
             s.toast_until = s.now + 30u32
         }
@@ -658,9 +1102,6 @@ fn State.settle(mut s: State, op: Op) {
     for i in 0..s.pending.len() { if s.pending[i] == op { let _ = try s.pending.remove(i); break } }
     s.save = true
 }
-
-/// The width text is set in: easy to read, never wider than the window.
-pub fn State.column(s: State) -> f32 { std.num.min(std.num.max(s.w - 80.0, 200.0), 720.0) }
 
 fn local(t: u32, zone: i64) -> std.time.DateTime { std.time.at_offset(std.time.Timestamp { ns: t.to_i64() * 1_000_000_000 }, zone) }
 
@@ -684,20 +1125,14 @@ pub fn when_long(t: u32, zone: i64) -> str {
     "${std.time.weekday_short(std.time.weekday(d.date))}, ${std.time.month_short(d.date.month)} ${d.date.day.to_u64()} at ${clock(d)}"
 }
 
-/// When a snooze ends. `n` is its row in `NAPS`.
-pub fn nap(n: u64, now: u32, zone: i64) -> u32 {
-    let d = local(now, zone)
-    let day = 86400u32
-    let midnight = now - d.time.hour.to_u32() * 3600u32 - d.time.minute.to_u32() * 60u32 - d.time.second.to_u32()
-    let week = match std.time.weekday(d.date) { .Mon => 0u32, .Tue => 1u32, .Wed => 2u32, .Thu => 3u32, .Fri => 4u32, .Sat => 5u32, .Sun => 6u32 }
-    let evening = midnight + 18u32 * 3600u32
-    match n {
-        0 => now + 3u32 * 3600u32
-        1 => if now < evening { evening } else { evening + day }
-        2 => midnight + day + 8u32 * 3600u32
-        3 => midnight + (if week < 5u32 { 5u32 - week } else { 12u32 - week }) * day + 9u32 * 3600u32
-        _ => midnight + (7u32 - week) * day + 8u32 * 3600u32
-    }
+/// A time for a row: the hour today, the day before that.
+pub fn when_row(t: u32, now: u32, zone: i64, then: i64) -> str {
+    let d = local(t, then)
+    if d.date == local(now, zone).date { return clock(d) }
+    let day = "${loud(std.time.month_short(d.date.month))} ${d.date.day.to_u64()}"
+    if d.date.year == local(now, zone).date.year { day } else { "${day}, ${d.date.year}" }
 }
+/// `t` in capitals.
+fn loud(t: str) -> str { let out: Vec<u8> = []; for c in std.bytes.of_str(t) { out.push(if c >= 'a' && c <= 'z' { c - 32u8 } else { c }) }; std.text.from_utf8_lossy(out) }
 
-@derive(Copy, Eq, Show) pub enum Field { To, Cc, Subject, Body, Search, Order }
+@derive(Copy, Eq, Show) pub enum Field { To, Cc, Bcc, Subject, Body, Search, Order, Title, Guests, When, Where, Notes, SplitName, SplitRule }
