@@ -4,7 +4,7 @@
 
 | | BloodHuman | Superhuman |
 |---|---|---|
-| App on disk | 799,600 bytes of program, 808 KB as an app | 310 MB |
+| App on disk | 816,304 bytes of program, 824 KB as an app | 310 MB |
 | Memory footprint, inbox open | 33 MB, 1 process | about 1,520 MB, 9 processes |
 | Memory footprint, a mail with layout open, made-up mail | about 71 MB with the Mac's own WebKit helpers, about 45 MB a minute after going back | not measured |
 | Processor time, inbox open and idle | 0.11 s in 30 s | not measured |
