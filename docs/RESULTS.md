@@ -11,7 +11,7 @@
 | Mail kept on disk | 0.65 MB for 2,000 conversations | about 2 GB, and it keeps far more |
 | Next mail in the list, work per key press, median | 1.4 ms (slowest 2.9), made-up mail | 21 ms (slowest 28), real mail |
 
-Price: Superhuman Mail's Business plan is $40 a month when billed monthly, so $480 a year. Billed annually it is $33 a month, $396 a year. The Starter plan is $30 a month, or $25 billed annually. From superhuman.com/mail/pricing on 31 December 2026.
+Superhuman costs $40 a month when billed monthly, so $480 a year; billed annually it is $396. That is the Business plan, from [superhuman.com/mail/pricing](https://superhuman.com/mail/pricing), 31 Dec 2026. The Starter plan is cheaper: $30 a month, or $25 a month billed annually.
 
 Footprint is what macOS `footprint` reports, the number Activity Monitor shows as Memory.
 

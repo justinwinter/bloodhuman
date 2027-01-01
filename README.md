@@ -4,9 +4,11 @@ https://github.com/user-attachments/assets/11aee65c-c5ef-46f2-8f6d-0f54b0fad003
 
 **It's not Superhuman. It's BloodHuman.**
 
-I use a very good email app. One day I looked at what it was doing to my laptop: 310 MB on disk, 1.5 GB of memory and a $40 a month plan, to show me a list of emails. So over the holidays I had Claude rebuild the part I use, in [Blood](https://blood-lang.org).
+I use a really good email app. Then I looked at what it was doing to my laptop: 310 MB on disk, like 1.5 GB of memory and $40 a month, all to show me a list of emails. So over the holidays I had Claude rebuild just the part I use, in [Blood](https://blood-lang.org).
 
-I'm not a software engineer. This got out of hand.
+I'm not a software engineer. This got way out of hand, haha.
+
+**[Build from source for now](#build).** There is no ready-made download yet, because the app is not notarized by Apple. To use it with your own mail you also make a free [Google Cloud key](#use-it-with-google), which takes about 10 minutes. The [demo](#try-it-without-an-account) needs no key and no account.
 
 ## The short version, in pictures
 
@@ -14,7 +16,7 @@ I'm not a software engineer. This got out of hand.
 
 <img src="docs/size.jpg" width="900" alt="Superhuman, 310 MB, drawn as a wall of squares. One square is one BloodHuman">
 
-**This is ours.** It's the red dot. 0.8 MB, about the size of one photo on your phone.
+**This is mine.** It's the red dot. 0.8 MB, so about one photo on your phone.
 
 <img src="docs/tiny.jpg" width="900" alt="BloodHuman, 0.8 MB, one small red square">
 
@@ -33,32 +35,39 @@ I'm not a software engineer. This got out of hand.
 <img src="docs/anything.jpg" width="900" alt="The command box open over the inbox">
 <img src="docs/week.jpg" width="900" alt="The calendar week">
 
-**Then I timed the keys.** 1.4 ms of work per key press. Theirs does 21.
+**Then I timed the keys.** Mine does 1.4 ms of work per key press and Superhuman does 21.
 
 <img src="docs/fast.jpg" width="900" alt="1.4 ms from key press to drawn mail. Superhuman: 21 ms">
 
-**Now the part that hurts.** $40 a month, times 12.
+I ran mine on made-up demo mail and theirs on real mail, and the methods differ too, so it's not a perfect test. See [RESULTS.md](docs/RESULTS.md).
+
+**Then there's the price.** Superhuman costs $40 a month when billed monthly, so $480 a year; billed annually it is $396. That is the Business plan, from [superhuman.com/mail/pricing](https://superhuman.com/mail/pricing), 31 Dec 2026.
 
 <img src="docs/price.jpg" width="900" alt="Superhuman: $480 a year">
 
-**This one is free.** It was my holiday. You can have it.
+**Mine's free.** I already spent my holiday on it, so you might as well have it.
 
 <img src="docs/free.jpg" width="900" alt="BloodHuman: $0. Free, open source">
 
-Superhuman does a lot more than this does, and some of that memory pays for it. The fine print is in [RESULTS.md](docs/RESULTS.md).
+To be fair, Superhuman does way more than this, and some of that memory is paying for it. How I measured everything is in [RESULTS.md](docs/RESULTS.md).
 
 ## The facts
 
 A tiny, keyboard-first Gmail and Google Calendar app for the Mac. The screens, keys and speed that Superhuman people know, written from scratch in [Blood](https://blood-lang.org).
+
+## BloodHuman vs Superhuman
 
 | Same Mac, same day | BloodHuman | Superhuman |
 |---|---|---|
 | App on disk | 0.8 MB | 310 MB |
 | Memory in use | 33 MB | 1,520 MB |
 | Processes | 1 | 9 |
-| Price | $0 | $480 a year, Business plan billed monthly |
+| Work per key press | 1.4 ms, made-up mail | 21 ms, real mail |
+| Price | $0 | $40 a month when billed monthly, so $480 a year; billed annually it is $396 |
 
-How these were measured, and what they do not show, is in [RESULTS.md](docs/RESULTS.md).
+<sub>One MacBook Pro, 31 Dec 2026, both apps with a real Gmail inbox open for the memory row. The key presses were timed on different mail and with different methods, so read that row as rough. Price: [superhuman.com/mail/pricing](https://superhuman.com/mail/pricing), 31 Dec 2026, Business plan.</sub>
+
+Superhuman does a lot more: AI, teams, more accounts, full offline mail. If you need those, keep it. How everything was measured is in [RESULTS.md](docs/RESULTS.md), and the raw output is in [docs/measurements](docs/measurements).
 
 ## What it does
 
@@ -102,11 +111,13 @@ That opens a made-up mailbox. Nothing in it is real and nothing is sent.
 
 ## Use it with Google
 
-Google asks every mail app to bring its own key, so you make one once:
+Google asks every mail app to bring its own key, so you make one once. It takes about 10 minutes:
 
 1. In [Google Cloud](https://console.cloud.google.com/apis/library), make a project and turn on the Gmail API and the Google Calendar API.
-2. Under [Clients](https://console.cloud.google.com/auth/clients), create a client of type **Desktop app** and download its JSON.
-3. Save it as `~/.bloodhuman/client.json`, start BloodHuman and press Enter.
+2. Fill in the [sign-in screen](https://console.cloud.google.com/auth/overview): any name, your own address, **External**. Then press **Publish app** under [Audience](https://console.cloud.google.com/auth/audience). If you skip that, Google signs you out every week.
+3. Under [Clients](https://console.cloud.google.com/auth/clients), create a client of type **Desktop app** and download its JSON.
+4. Save it as `~/.bloodhuman/client.json`, start BloodHuman and press Enter.
+5. Google warns that the app isn't verified. That's your own key, which Google hasn't reviewed. Press **Advanced**, then **Go to** your app.
 
 For a second account, choose Add Account in `⌘ K`.
 
@@ -136,6 +147,23 @@ blood test                                 # the checks
 
 No send later, no more than two accounts, and no VoiceOver support for the list.
 
+## Questions people ask
+
+**Is BloodHuman free?**
+Yes. It costs nothing, the code is open, and the license is Apache 2.0.
+
+**Is it affiliated with Superhuman?**
+No. BloodHuman is not affiliated with or endorsed by Superhuman or Google. The look and the keys follow Superhuman. No code, icon or font was copied.
+
+**Does my mail leave my Mac?**
+Only to Google, where it already lives. The app talks straight to Gmail and Google Calendar. There is no BloodHuman server and no analytics. Pictures inside a mail load from whoever sent them, unless you turn on "Ask before loading pictures".
+
+**Does it use AI?**
+Not inside the app. Claude wrote the code, and I told it what I wanted. Nothing in the app reads your mail with a model.
+
+**What's missing?**
+Send later, more than two accounts, and VoiceOver support for the list. There is no ready-made download yet, and it only runs on a Mac with macOS 15 or later.
+
 ## Thanks
 
 The look and the keyboard flow follow Superhuman, which made them famous. No code, icon, font or picture was copied from it: every icon here is drawn from scratch and the type is the Mac's own. BloodHuman is not affiliated with or endorsed by Superhuman or Google.
@@ -149,15 +177,17 @@ Made by Open Hearth Labs LLC. Apache-2.0.
 <td width="200"><a href="https://iamjustinwinter.com/"><img src="docs/justin.jpg" width="180" alt="Justin Winter"></a></td>
 <td>
 
-Hi, I'm [Justin Winter](https://iamjustinwinter.com/). I build small things on the side and write about all of them.
+Hi, I'm [Justin Winter](https://iamjustinwinter.com/). I build stuff on the side and write about pretty much all of it.
 
-**[Come say hi on X, @jcwinter](https://x.com/jcwinter).** That's where this is all happening. Tell me what broke.
+**[Come say hi on X, @jcwinter](https://x.com/jcwinter)**, and tell me what broke.
 
-**[The Compositor](https://join.thecompositor.co/)** is where I write about it, regularly. Go subscribe.
+**[How I built this](https://iamjustinwinter.com/bloodhuman)** is the build log for BloodHuman.
+
+**[The Compositor](https://join.thecompositor.co/github)** is where I write about building with AI, pretty much every day. Go subscribe.
 
 [iamjustinwinter.com](https://iamjustinwinter.com/) · [LinkedIn](https://www.linkedin.com/in/justincwinter) · [Threads](https://www.threads.com/@jcwinter) · [Instagram](https://www.instagram.com/jcwinter/) · [Substack](https://substack.com/@justinwinter2)
 
-If this made you smile, hit the star. I will be checking the number far too often.
+If this made you smile, hit the star. I'm going to be checking that number way too much.
 
 </td>
 </tr>
