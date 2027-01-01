@@ -4,12 +4,14 @@
 
 | | BloodHuman | Superhuman |
 |---|---|---|
-| App on disk | 766,720 bytes of program, 760 KB as an app | 310 MB |
+| App on disk | 799,600 bytes of program, 808 KB as an app | 310 MB |
 | Memory footprint, inbox open | 33 MB, 1 process | about 1,520 MB, 9 processes |
 | Memory footprint, a mail with layout open, made-up mail | about 71 MB with the Mac's own WebKit helpers, about 45 MB a minute after going back | not measured |
 | Processor time, inbox open and idle | 0.11 s in 30 s | not measured |
 | Mail kept on disk | 0.65 MB for 2,000 conversations | about 2 GB, and it keeps far more |
 | Next mail in the list, work per key press, median | 1.4 ms (slowest 2.9), made-up mail | 21 ms (slowest 28), real mail |
+
+Price: Superhuman Mail's Business plan is $40 a month when billed monthly, so $480 a year. Billed annually it is $33 a month, $396 a year. The Starter plan is $30 a month, or $25 billed annually. From superhuman.com/mail/pricing on 31 December 2026.
 
 Footprint is what macOS `footprint` reports, the number Activity Monitor shows as Memory.
 

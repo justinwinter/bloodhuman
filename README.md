@@ -1,27 +1,27 @@
 <p align="center">
   <a href="docs/bloodhuman.mp4"><img src="docs/bloodhuman.webp" width="900" alt="The BloodHuman launch video: 310 MB becomes 0.8 MB, then the app is driven from the keyboard"></a>
 </p>
-<p align="center"><sub><a href="docs/bloodhuman.mp4">Watch it with sound</a>. It's 28 seconds and the sound is half of it.</sub></p>
+<p align="center"><sub><a href="docs/bloodhuman.mp4">Watch it with sound</a>. It's 32 seconds and the sound is half of it.</sub></p>
 
 # BloodHuman
 
 **It's not Superhuman. It's BloodHuman.**
 
-I pay for a very good email app. One day I looked at what it was doing to my laptop: 310 MB on disk and 1.5 GB of memory, to show me a list of emails. So over the holidays I had Claude rebuild the part I use, in [Blood](https://blood-lang.org).
+I pay for a very good email app. One day I looked at what it was doing to my laptop: 310 MB on disk, 1.5 GB of memory and $40 a month, to show me a list of emails. So over the holidays I had Claude rebuild the part I use, in [Blood](https://blood-lang.org).
 
 I'm not a software engineer. This got out of hand.
 
 <table>
 <tr>
-<td width="340"><a href="https://iamjustinwinter.com"><img src="docs/justin.jpg" width="320" alt="Justin Winter, looking very pleased about a 0.8 MB email app"></a></td>
+<td width="340"><a href="https://iamjustinwinter.com/"><img src="docs/justin.jpg" width="320" alt="Justin Winter, looking very pleased about a 0.8 MB email app"></a></td>
 <td>
 
 ### Hi, it's me. I'm the guy.
 
 Yes, I made the photo this big on purpose. I'm Justin Winter. I build small things on the side and write about all of them.
 
-**[iamjustinwinter.com](https://iamjustinwinter.com)** is where everything lives.<br>
-**[The Compositor](https://thecompositor.co/)** is where I write about it, regularly. Go subscribe.
+**[iamjustinwinter.com](https://iamjustinwinter.com/)** is where everything lives.<br>
+**[The Compositor](https://join.thecompositor.co/)** is where I write about it, regularly. Go subscribe.
 
 [X](https://x.com/jcwinter) · [LinkedIn](https://www.linkedin.com/in/justincwinter) · [Threads](https://www.threads.com/@jcwinter) · [Instagram](https://www.instagram.com/jcwinter/) · [Substack](https://substack.com/@justinwinter2) · [GitHub](https://github.com/justinwinter)
 
@@ -64,6 +64,14 @@ If this made you smile, hit the star. I will be checking the number far too ofte
 
 <img src="docs/fast.jpg" width="900" alt="1.4 ms from key press to drawn mail. Superhuman: 21 ms">
 
+**Now the part that hurts.** $40 a month, times 12.
+
+<img src="docs/price.jpg" width="900" alt="Superhuman: $480 a year">
+
+**This one is free.** It was my holiday. You can have it.
+
+<img src="docs/free.jpg" width="900" alt="BloodHuman: $0. Free, open source">
+
 Superhuman does a lot more than this does, and some of that memory pays for it. The fine print is in [RESULTS.md](RESULTS.md).
 
 ## The facts
@@ -72,9 +80,10 @@ A tiny, keyboard-first Gmail and Google Calendar app for the Mac. The screens, k
 
 | Same Mac, same day | BloodHuman | Superhuman |
 |---|---|---|
-| App on disk | 0.77 MB | 310 MB |
+| App on disk | 0.8 MB | 310 MB |
 | Memory in use | 33 MB | 1,520 MB |
 | Processes | 1 | 9 |
+| Price | $0 | $480 a year, Business plan billed monthly |
 
 How these were measured, and what they do not show, is in [RESULTS.md](RESULTS.md).
 
@@ -159,4 +168,4 @@ The look and the keyboard flow follow Superhuman, which made them famous. No cod
 
 Made by Open Hearth Labs LLC. Apache-2.0.
 
-Words, opinions and the large photo: [Justin Winter](https://iamjustinwinter.com). More of this at [The Compositor](https://thecompositor.co/).
+Words, opinions and the large photo: [Justin Winter](https://iamjustinwinter.com/). More of this at [The Compositor](https://join.thecompositor.co/).
