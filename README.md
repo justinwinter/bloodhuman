@@ -155,7 +155,7 @@ No send later, no more than two accounts, and no VoiceOver support for the list.
 
 ## Thanks
 
-The look and the keyboard flow follow [Superhuman](https://superhuman.com), which made them famous. No code, icon, font or picture was copied from it: every icon here is drawn from scratch and the type is the Mac's own. BloodHuman is not affiliated with or endorsed by Superhuman or Google.
+The look and the keyboard flow follow Superhuman, which made them famous. No code, icon, font or picture was copied from it: every icon here is drawn from scratch and the type is the Mac's own. BloodHuman is not affiliated with or endorsed by Superhuman or Google.
 
 Made by Open Hearth Labs LLC. Apache-2.0.
 
