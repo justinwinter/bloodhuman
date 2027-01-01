@@ -131,6 +131,8 @@ git clone https://github.com/justinwinter/bloodhuman
 cd bloodhuman
 ```
 
+The `export` line only counts for the window you type it in. Add it to `~/.zshrc` to keep it.
+
 ## Try it without an account
 
 ```sh
