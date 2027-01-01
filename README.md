@@ -10,6 +10,8 @@ I'm not a software engineer. This got way out of hand, haha.
 
 **[Build from source for now](#get-set-up).** There is no ready-made download yet, because the app is not notarized by Apple. To use it with your own mail you also make a free [Google Cloud key](#use-it-with-google), which takes about 10 minutes. The [demo](#try-it-without-an-account) needs no key and no account.
 
+**[Not technical? Neither am I.](#not-technical)** Hand this page to your AI and let it do the setup.
+
 ## The short version, in pictures
 
 **This is 310 MB.** Every square is one whole BloodHuman.
@@ -101,6 +103,21 @@ If you need AI, teams, more than two accounts or all your mail offline, keep Sup
 | `G` then `I` `S` `D` `T` `E` `H` | inbox, starred, your draft, sent, done, reminders | `⌘ K` `⌘ ,` | everything else, settings |
 
 Rest the mouse on anything to see its key.
+
+## Not technical?
+
+If everything below is jargon to you, like a lot of it is to me, don't read it. Copy this into Claude Code or Codex on your Mac and let it figure it out, so you can save that $480 a year:
+
+```text
+Set up BloodHuman on this Mac for me: https://github.com/justinwinter/bloodhuman
+Read the README first. I'm not technical, so do every step you can yourself and explain things in plain words.
+Start with the demo so I can see it. Then build the app and help me connect my Gmail.
+When I have to click something in Google, tell me exactly where to go and what to press, one step at a time.
+Ask me before you install anything. Never ask me to paste a password or a key into this chat.
+Don't stop until I can see my inbox in BloodHuman.
+```
+
+The regular ChatGPT or Claude chat works too. It can't touch your Mac, so it will walk you through it and you do the clicking.
 
 ## Get set up
 
