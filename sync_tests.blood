@@ -33,6 +33,7 @@ fn names(news: std.sync.Channel<News>) -> str {
                 .Reverted { op, .. } => out.push("reverted ${op.id}\n")
                 .NotSent { mail, unsure, .. } => out.push("notsent ${mail.to} ${unsure}\n")
                 .OpenFailed { id, .. } => out.push("openfailed ${id}\n")
+                .NotSignedIn { .. } => out.push("notsigned\n")
                 .NeedSignIn { client, .. } => out.push("signin ${client}\n")
                 .Trouble { why } => out.push("trouble ${why}\n")
                 _ => out.push("other\n")
@@ -50,8 +51,8 @@ test "changes go first, then the inbox, and only what changed is fetched" {
         defer std.sync.Channel.release(move news)
         defer std.sync.Channel.release(move jobs)
         let _ = jobs.send(.Refresh { known: [(0x2b, 5)] })
-        let _ = jobs.send(.Change { op: Op { id: 0x1a, kind: .Archive } })
-        let _ = jobs.send(.Change { op: Op { id: 0x2b, kind: .Read } })
+        let _ = jobs.send(.Change { op: Op { id: 0x1a, kind: .Archive, n: 1 } })
+        let _ = jobs.send(.Change { op: Op { id: 0x2b, kind: .Read, n: 2 } })
         provide { std.tasks.PoolTasks } {
             scope {
                 let t = fork { keep_inbox(Session { refresh: "r" }, jobs, news, "/nowhere", first_splits()) }
@@ -74,5 +75,43 @@ test "a lost answer while sending is reported as unsure, never sent twice" {
         std.sync.Channel.close(jobs)
         answer_person(Session { refresh: "r" }, jobs, news, "/nowhere", first_splits())
         assert names(news) == "notsent a@b.co true\n"
+    }
+}
+
+test "a sign-in of someone else touches nothing here" {
+    provide { std.sys.Host, Wire.Gmail, Bell.Quiet } {
+        let d = std.r#test.TempDir.with_prefix("owner")?
+        let dir = std.r#test.TempDir.path(d)
+        keep_owner(dir, "you@x.co")
+        let jobs: std.sync.Channel<Job> = std.sync.Channel.unbounded()
+        let news: std.sync.Channel<News> = std.sync.Channel.unbounded()
+        defer std.sync.Channel.release(move news)
+        defer std.sync.Channel.release(move jobs)
+        let _ = jobs.send(.Refresh { known: [] })
+        let _ = jobs.send(.Change { op: Op { id: 0x1a, kind: .Archive, n: 1 } })
+        provide { std.tasks.PoolTasks } {
+            scope {
+                let t = fork { keep_inbox(Session { refresh: "r" }, jobs, news, dir, first_splits()) }
+                for _ in 0..400 { if news.len() >= 1 { break }; let _ = try std.tasks.sleep(std.time.millis(5)) }
+                std.sync.Channel.close(jobs)
+                std.tasks.Task.join_ok(move t)
+            }
+        }
+        assert names(news) == "signin false\n"
+        std.r#test.TempDir.close(move d)?
+    }
+}
+
+test "a change handed over twice is sent once" {
+    provide { std.sys.Host, Wire.Gmail, Bell.Quiet } {
+        let news: std.sync.Channel<News> = std.sync.Channel.unbounded()
+        defer std.sync.Channel.release(move news)
+        let rules = Rules {}
+        let ops: Vec<Op> = []
+        let known: Option<Vec<(u64, u64)>> = .None
+        let s = Session {}
+        let greeted = true
+        for n in [1u64, 2, 3, 2, 3, 4] { take_job(.Change { op: Op { id: 7, kind: .Star, n } }, mut rules, mut ops, 1, mut known, mut s, mut greeted, news, "/nowhere") }
+        assert [o.n for o in ops] == [2, 3, 4]
     }
 }

@@ -48,8 +48,8 @@ fn settings(mut out: Vec<Scene>, s: State) {
     for k in 0..3u64 { let (word, on) = match k { 0 => ("Like the Mac", s.prefs.theme == .Auto), 1 => ("Light", s.prefs.theme == .Light), _ => ("Dark", s.prefs.theme == .Dark) }; x += c.pill(s, x, y, word, on, .Set(k)) + 8.0 }
     y += SET_ROW
     c.text(left, y, 140.0, "Pictures", title)
-    x = right + c.pill(s, right, y, if s.prefs.pictures { "On" } else { "Off" }, s.prefs.pictures, .Set(3)) + 14.0
-    c.text(x, y, at.w - x - 30.0, if s.prefs.pictures { "Mail shows its pictures. Hidden trackers are left out." } else { "Mail shows its layout, without pictures." }, plain(SOFT, 13u8))
+    x = right + c.pill(s, right, y, if s.prefs.pictures { "Off" } else { "On" }, !s.prefs.pictures, .Set(3)) + 14.0
+    c.text(x, y, at.w - x - 30.0, "Ask before loading pictures. Known trackers never load.", plain(SOFT, 13u8))
     y += SET_ROW
     c.text(left, y, 140.0, "Signature", title)
     x = right + c.pill(s, right, y, if s.prefs.sign { "On" } else { "Off" }, s.prefs.sign, .Set(4)) + 14.0

@@ -1,0 +1,6 @@
+*.o
+mac/BloodHuman.app/
+/bloodhuman
+/target/
+.DS_Store
+client.json

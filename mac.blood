@@ -442,7 +442,7 @@ fn Desk.page(mut d: Desk, mut s: State, k: u64) -> u64 needs { Mac } {
     i
 }
 /// Tells whether a letter would make another page than before.
-fn fingerprint(l: Letter, s: State) -> u64 { let h: u64 = 1469598103934665603; for b in std.bytes.of_str("${l.id} ${l.html.len} ${s.quotes} ${s.dark} ${s.prefs.pictures}") { h = (h ^ b.to_u64()).wrapping_mul(1099511628211) }; h }
+fn fingerprint(l: Letter, s: State) -> u64 { let h: u64 = 1469598103934665603; for b in std.bytes.of_str("${l.id} ${l.html.len} ${s.quotes} ${s.dark} ${s.loads(l)}") { h = (h ^ b.to_u64()).wrapping_mul(1099511628211) }; h }
 
 /// Something may come from a page soon.
 pub fn Desk.waiting(d: Desk) -> bool { d.listen_until > 0 }
@@ -761,7 +761,7 @@ pub fn Desk.show(mut d: Desk, mut s: State) needs { Mac, Cocoa } {
     for i in 0..d.pages.len() { d.pages[i].live = false }
     let texts = s.texts()
     let col = s.column()
-    if has_id(texts, WRITE) && s.focus is .Some(f) { if f is .To | .Body | .Cc { let p = d.pages[d.page(mut s, WRITE)]; let look = plain(d.shade(INK), 16u8); d.fill(p, [Run { text: s.draft.body.clone(), look }], true); Mac.typing(p.text, d.look(look)) } }
+    if has_id(texts, WRITE) { if s.new_draft || s.focus is .Some(.To | .Body | .Cc) { s.new_draft = false; let p = d.pages[d.page(mut s, WRITE)]; let look = plain(d.shade(INK), 16u8); d.fill(p, [Run { text: s.draft.body.clone(), look }], true); Mac.typing(p.text, d.look(look)) } }
     for k in texts {
         let i = d.page(mut s, k)
         let p = d.pages[i]
@@ -867,6 +867,8 @@ fn Desk.give(mut d: Desk, s: State, f: Field, write: Option<Obj>) needs { Mac, C
 
 /// Take what was typed into the Mac's fields.
 fn Desk.pull(mut d: Desk, mut s: State) needs { Mac } {
+    // The fields still hold the draft before this one.
+    if s.screen == .Compose && s.new_draft { return }
     for k in d.fields.clone() {
         if !s.shows(k.0) { continue }
         let t = read_ns(Mac.value(k.1))
@@ -889,18 +891,20 @@ pub fn Desk.choose(d: Desk, mut s: State) needs { Mac } {
     if Mac.ask(p) == 1 {
         let all = Mac.chosen(p)
         for i in 0..Mac.count(all) { s.draft.files.push(read_ns(Mac.path(Mac.item(all, i)))) }
-        s.draft.touched = true
+        s.touch()
     }
 }
 
 /// Wait up to `wait` seconds for something to happen and act on it. True when something may have changed.
-pub fn Desk.turn(mut d: Desk, mut s: State, wait: f64) -> bool needs { Mac, Cocoa } {
+pub fn Desk.turn(mut d: Desk, mut s: State, wait: f64) -> bool needs { Mac, Cocoa, std.sys.Clock } {
     let changed = false
     let pause = wait
     // Everything that is already waiting is one turn, so a burst of scrolling is drawn once.
     for _ in 0..32 {
         let next = Mac.next(d.app, std.u64.MAX, Mac.after(Mac.date_class(), pause), d.mode, true)
         let .Some(e) = next else { if pause > 0.0 { changed = true }; break }
+        // The wait may have been long, and what happens now counts from now.
+        if pause > 0.0 { s.set_time() }
         pause = 0.0
         let (screen, panel) = (s.screen, s.panel)
         if d.take(mut s, e) { changed = true }
@@ -909,14 +913,18 @@ pub fn Desk.turn(mut d: Desk, mut s: State, wait: f64) -> bool needs { Mac, Coco
     }
     let b = Mac.bounds(d.root)
     if b.w.to_f32() != s.w || b.h.to_f32() != s.h { on(mut s, .Size { w: b.w.to_f32(), h: b.h.to_f32() }); changed = true }
-    if !Mac.visible(d.win) && !Mac.small(d.win) && !Mac.hidden(d.app) {
+    if d.closed() {
         on(mut s, .Do(.Quit))
         // Not yet: there is a draft to ask about, or a mail on its way.
-        if !s.quit { Mac.show(d.win, .None) }
+        if !s.quit { d.come_back() }
         changed = true
     }
     changed
 }
+
+fn Desk.closed(d: Desk) -> bool needs { Mac } { !Mac.visible(d.win) && !Mac.small(d.win) && !Mac.hidden(d.app) }
+/// Show the window again when it was closed.
+pub fn Desk.come_back(d: Desk) needs { Mac } { if d.closed() { Mac.show(d.win, .None) } }
 
 /// Press a key as if a person had, for `--keys`.
 pub fn Desk.type_key(d: Desk, ch: str, cmd: bool) needs { Mac, Cocoa } {

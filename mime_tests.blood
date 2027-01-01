@@ -74,8 +74,8 @@ test "a signature and a forwarded page go out as text and as a page" {
 
 test "a page keeps its layout and loses what watches or runs" {
     assert has_layout("<p>x</p><IMG src=a>") && !has_layout("<div>x<br></div>")
-    let t = clean_html("<style>p{}</style><p title=\"a>b\">x</p><script>bad()</script><img src=t width=1 height='1'><img src=u width=100 height=1><img src=v style='display: none'><meta http-equiv=refresh content=1><iframe src=q>z</iframe>end")
-    assert t == "<style>p{}</style><p title=\"a>b\">x</p><img src=u width=100 height=1>end"
+    let t = clean_html("<style>p{}</style><p title=\"a>b\">x</p><script>bad()</script><img src=t width=1 height='1'><img src=w width=100 height=1><img src=u width=100 height=10><img src=v style='display: none'><meta http-equiv=refresh content=1><iframe src=q>z</iframe>end")
+    assert t == "<style>p{}</style><p title=\"a>b\">x</p><img src=u width=100 height=10>end"
     assert put_picture("<img src=\"cid:a1\">", "a1", "image/png", [0u8, 0u8, 0u8]) == "<img src=\"data:image/png;base64,AAAA\">"
     assert hear_page("h7 120", 7) is .High(_) && hear_page("h6 120", 7) is .Nothing && hear_page("g7.1 https://a.example/x y", 7) is .Went { .. }
     assert !html_text("a&#2;https://evil.example&#3;good&#4;").contains("\u{2}")
@@ -95,4 +95,109 @@ test "links in a page keep where they go" {
     assert bare(t).contains("Please reset it now. no") && !bare(t).contains("example")
     // A page cannot fake one.
     assert !html_text("a \u{2}https://evil.example\u{3}good\u{4}").contains("\u{2}") 
+}
+
+test "an address inside a name is never where mail goes" {
+    let t = "\"Alice <old@x.example>\" <current@x.example>"
+    assert address_of(t) == "current@x.example" && name_of(t) == "Alice <old@x.example>"
+    assert address_of("\"a \\\" <old@x.example>\" <b@x.example>") == "b@x.example" && name_of("\"a \\\"b\\\"\" <b@x.example>") == "a \"b\""
+    assert address_of("Ann (was <old@x.example>, (really)) <ann@x.example>") == "ann@x.example"
+    assert address_of("ann@x.example (Ann Lee)") == "ann@x.example" && name_of("ann@x.example (Ann Lee)") == "Ann Lee"
+    assert address_of("\"a>b\"@x.example") == "\"a>b\"@x.example" && address_of("<\"a>b\"@x.example>") == "\"a>b\"@x.example"
+    assert address_of("Doe, Ann <ann@x.example>") == "ann@x.example" && address_of("a@x.example, b@x.example") == "a@x.example"
+    // What never closes, and what is not an address at all.
+    assert address_of("\"Ann <ann@x.example>") == "ann@x.example" && address_of("Ann (x <ann@x.example>") == "ann@x.example"
+    assert address_of("\"evil@x.example\" <>") == "" && name_of("undisclosed-recipients:;") == "undisclosed-recipients" && address_of("") == ""
+}
+
+test "groups and comments in an address list" {
+    let all = split_list("Team: Ann <ann@x.example>, \"Doe, Bo\" <bo@x.example>; cy@x.example (Cy, late), Nobody:;")
+    let who: Vec<str> = []
+    for p in all { if p.trim().len > 0 { who.push(address_of(p)) } }
+    assert who == ["ann@x.example", "bo@x.example", "cy@x.example"]
+    assert split_list("\"never closed, a@x.example").len() == 2
+    // A name that could be read as something else goes out in quotes, and comes back as it was.
+    let t = with_name("Lee, \"Bo\" (x)", "bo@x.example")
+    assert name_of(t) == "Lee, \"Bo\" (x)" && address_of(t) == "bo@x.example" && split_list(t).len() == 1
+    assert Outgoing { to: t.clone(), subject: "s", body: "b" }.build([]).starts_with("To: ${t}\r\n")
+    assert Outgoing { to: "\"Zoë <old@x.example>\" <z@x.example>", subject: "s", body: "b" }.build([]).contains("?= <z@x.example>\r\n")
+}
+
+test "encoded words in a header are read once" {
+    assert header_text("=?UTF-8?B?Q2Fmw6k=?= and =?iso-8859-1?q?caf=E9_noir?=", false) == "Café and café noir"
+    // A character split over two words, and the space between words that is not there.
+    assert header_text("=?utf-8?Q?=E2=98?=\r\n =?utf-8?Q?=95_hot?=", false) == "☕ hot"
+    assert header_text("=?windows-1252?Q?=93hi=94?= =?utf-8*en?B?w6k=?=", false) == "“hi”é"
+    assert header_text("=?utf-8?Q?=3D=3Futf-8=3FQ=3Fx=3F=3D?=", false) == "=?utf-8?Q?x?=" && header_text("é =?utf-8?Q?x?=", false) == "é =?utf-8?Q?x?="
+    assert header_text("a =? b =?x?Z?y?= c", false) == "a =? b =?x?Z?y?= c" && header_text("=?utf-8?Q?a=0D=0AB?=", false) == "a  B"
+    // A decoded name cannot bring an address or a comma along.
+    let t = header_text("=?utf-8?Q?Doe=2C_=3Cold=40x.example=3E?= <new@x.example>, \"=?utf-8?Q?a=22b?=\" <c@x.example>", true)
+    assert split_list(t).len() == 2 && address_of(t) == "new@x.example" && name_of(t) == "Doe, <old@x.example>"
+    assert name_of(split_list(t)[1]) == "a\"b"
+}
+
+test "text in the older charsets" {
+    assert decode_text([99u8, 0xE9u8, 0x80u8], "Windows-1252") == "cé€" && decode_text([0xE9u8], "iso-8859-1") == "é" && decode_text([0xE9u8], "us-ascii") == "é"
+    assert decode_text([0xA4u8, 0xBDu8, 0xE9u8], "ISO-8859-15") == "€œé"
+    // Gmail has made it UTF-8 already, and left the header as it was.
+    assert decode_text(std.bytes.of_str("café"), "iso-8859-1") == "café"
+}
+
+test "a link goes where its href says" {
+    let t = html_text("<a data-href=\"https://evil.example/a\" title=\"x > href=https://evil.example/b\" HREF = 'HTTPS://good.example/?a=1&amp;b=2&#38;lt;'>go</a>")
+    assert t.contains("\u{2}HTTPS://good.example/?a=1&b=2&lt;\u{3}go\u{4}") && !t.contains("evil")
+    assert !html_text("<a href=\"&#106;avascript:https://x.example\">go</a>").contains("\u{2}") && !html_text("<a title=\"href=https://evil.example\">go</a>").contains("\u{2}")
+    assert html_text("I <3 you, 1 < 2") == "I <3 you, 1 < 2"
+}
+
+test "pictures nobody can see are left out" {
+    let bad: Vec<str> = [
+        "<img src=https://a.example/x width=2>", "<IMG SRC='https://a.example/x' style='HEIGHT:1PX !important'>", "<img src=x style=\"width:0;height:auto\">", "<img src=x style='visibility: hidden'>"
+        "<img src=x style='opacity:0.0'>", "<img src=x style='position:absolute;left:-9999px'>", "<img src=x style='max-height:0'>", "<img src=x hidden>", "<img src=x style='display&#58;none'>"
+        "<img src='https://x.list-manage.example/track/open.php?u=1'>", "<img src=\"https://u1.ct.example/wf/open?upn=1\">", "<img data-width=90 src=x width=\"1\">"
+    ]
+    for t in bad { assert clean_html("a${t}b") == "ab" }
+    for t in ["<img src=x width=20 height=20>", "<img src=x width=\"100%\" style=\"height:auto;opacity:0.5;margin-left:-20px\">", "<img src=x data-height=1 alt='width=1'>"] { assert clean_html(t) == t }
+    assert clean_html("<div style=\"display:none\"><div><img src=x></div><img src=y>t</div><img src=z>") == "<div style=\"display:none\"><div></div>t</div><img src=z>"
+    // A quote in the wrong place does not hide a picture from this.
+    assert clean_html("<p a=b\"><img src=x width=1><p c=\"d\">") == "<p a=b\"><p c=\"d\">" && clean_html("1 < 2 <img src=x width=1>") == "1 < 2 "
+    assert clean_html("<!--><img src=x width=1>t") == "t"
+}
+
+test "styles load nothing from the web" {
+    assert clean_html("<td background=\"https://a.example/b.png\" class=q style=\"color:red;background:#fff url('https://a.example/t?a=1&amp;b=2') no-repeat\">x") == "<td  class=q style=\"color:red;background:#fff url(data:,) no-repeat\">x"
+    assert clean_html("<style>@import url('https://a.example/css?w=400;700');/* it's */p{background:URL( //a.example/x );color:red}</style>y") == "<style> p{background:url(data:,);color:red}</style>y"
+    // Written so as not to be seen.
+    for t in ["p{background:u\\72l(https://a.example/x)}", "p{background:\\75\\72\\6c(x)}", "p{background:image-set(\"https://a.example/x\" 1x)}", "@\\69mport 'x'"] { assert clean_html("<style>${t}</style>") == "<style></style>" }
+    for t in ["p{background:url(data:image/png;base64,AA//BB)}", "p{background:url(\"cid:a@x\")}", "p:before{content:\"\\201C\"}", "@media (max-width:600px){p{color:red}}"] { assert clean_html("<style>${t}</style>") == "<style>${t}</style>" }
+    assert web_page(Letter { html: "x" }, State {}, 1).contains("default-src 'none'; img-src https:")
+}
+
+test "pictures wait for a click when asked to" {
+    assert has_remote("<p>a < b<img width=9 src='https://a.example/x'>") && has_remote("<img srcset='//a.example/x 2x'>") && !has_remote("<p src=https://a.example><img src=cid:x><img src='data:image/png;base64,AA'>")
+    let s = State { screen: .Reader, reading: 1, prefs: Prefs { pictures: false } }
+    s.opened.push(Opened { id: 1, hist: 0, letters: [Letter { id: "m", html: "<img src='https://a.example/x'>", remote: true }] })
+    s.spread.push(0)
+    assert read(draw(s)).contains("Load pictures") && !web_page(s.opened[0].letters[0], s, 1).contains("https: ")
+    on(mut s, .Tap(.Pictures(0)))
+    assert !read(draw(s)).contains("Load pictures") && web_page(s.opened[0].letters[0], s, 1).contains("img-src https:")
+    assert Prefs {}.pictures
+}
+
+test "a picture goes only where its own name is" {
+    assert put_picture("<img src=\"cid:a1\"><img src=cid:a12><p style='background:url(cid:a1)'>", "a1", "image/png", [0u8, 0u8, 0u8]) == "<img src=\"data:image/png;base64,AAAA\"><img src=cid:a12><p style='background:url(data:image/png;base64,AAAA)'>"
+    assert put_picture("<img src=\"cid:a1\">", "", "image/png", [0u8]) == "<img src=\"cid:a1\">"
+}
+
+test "broken mail never traps" {
+    let parts: [str; 32] = ["<", ">", "é", "\"", "'", "\\", "(", ")", ":", ";", ",", "@", "=?utf-8?Q?", "?=", "=E2", "=", "<!--", "-->", "<style>", "</", "url(", "@import", "/*", "a", " ", "<img ", "style=", "width", "<a href=", "&#", "-9", "<div style='display:none'>"]
+    let x: u64 = 77
+    for _ in 0..3000 {
+        let t: str = ""
+        for _ in 0..24 { x = (x * 1103515245 + 12345) % 2147483648; t.push(parts[(x / 65536) % 32]) }
+        let c = clean_html(t)
+        let _ = (html_text(t), has_remote(c), scrub_css(t), css_plain(t), address_of(t), name_of(t), put_picture(t, "a", "b", []))
+        for p in split_list(header_text(t.replace("é", "e"), true)) { let _ = mailbox(p) }
+        for e in ["é", "<i", "url(é", "\"é"] { let _ = (clean_html("${t}${e}"), scrub_css("${t}${e}"), html_text("${t}${e}")) }
+    }
 }

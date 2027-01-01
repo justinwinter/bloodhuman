@@ -7,11 +7,13 @@ const BLOCKS: [str; 15] = ["p", "div", "br", "tr", "li", "h1", "h2", "h3", "h4",
 /// Where `needle` first is in `t`.
 pub fn seek(t: str, needle: str) -> Option<u64> { try t.find(needle) }
 
-fn tag_name(html: str, at: u64) -> str {
-    let b = std.bytes.of_str(html)
+fn tag_name(html: str, at: u64) -> str { small(html[at..name_end(html, at)]) }
+fn name_end(b: [u8], at: u64) -> u64 {
     let i = at
+    // `<3` is not a tag.
+    if i < b.len() && b[i] >= '0' && b[i] <= '9' { return at }
     while i < b.len() && ((b[i] >= 'a' && b[i] <= 'z') || (b[i] >= 'A' && b[i] <= 'Z') || (b[i] >= '0' && b[i] <= '9')) { i += 1 }
-    small(html[at..i])
+    i
 }
 
 fn entity(name: str) -> Option<str> {
@@ -62,8 +64,7 @@ pub fn unescape(t: str) -> str {
 }
 
 fn clip_at(t: str, end: u64) -> u64 {
-    if end >= t.len { return t.len }
-    clip(t, end).len
+    if end >= t.len { t.len } else { t.floor_char_boundary(end) }
 }
 
 /// Readable text of an HTML body: no tags, styles or scripts, one blank line between paragraphs.
@@ -84,10 +85,10 @@ pub fn html_text(html: str) -> str {
             at = if seek(html[open..html.len], "-->") is .Some(e) { open + e + 3 } else { html.len }
             continue
         }
-        let closing = open + 1 < html.len && std.bytes.of_str(html)[open + 1] == '/'
+        let closing = html[open + 1..html.len].starts_with("/")
         let name = tag_name(html, if closing { open + 2 } else { open + 1 })
-        let .Some(gt) = seek(html[open..html.len], ">") else { at = html.len; break }
-        at = open + gt + 1
+        if name.len == 0 && !closing && !opens_note(html, open) { raw.push("<"); at = open + 1; continue }
+        at = tag_end(html, open)
         if name.len == 0 { continue }
         if !closing {
             for skip in VOID {
@@ -107,16 +108,15 @@ pub fn html_text(html: str) -> str {
     tidy(unescape(raw), true)
 }
 
-/// The web address in the tag `<a href="...">`.
+/// The web address in the tag `<a href="...">`, with its `&` written as in HTML.
 fn web_target(tag: str) -> Option<str> {
-    let at = seek(small(tag), "href=")? + 5
-    if at >= tag.len { return .None }
-    let rest = tag[at..tag.len]
-    let q = rest.starts_with("\"") || rest.starts_with("'")
-    let end = if q { seek(rest[1..rest.len], if rest.starts_with("\"") { "\"" } else { "'" })? + 1 } else { seek(rest, " ") ?? rest.len - 1 }
-    let to = rest[if q { 1 } else { 0 }..end].trim()
-    if !to.starts_with("https://") && !to.starts_with("http://") || to.contains(" ") || to.contains("\n") { return .None }
-    .Some(to.clone())
+    let to: str = ""
+    // A browser drops tabs and line breaks inside an address.
+    for c in unescape(attribute(tag, "href")?).trim().chars() { if c != '\n' && c != '\r' && c != '\t' { to.push_char(c) } }
+    let low = small(clip(to, 8))
+    if !low.starts_with("https://") && !low.starts_with("http://") { return .None }
+    for b in std.bytes.of_str(to) { if b <= 32u8 { return .None } }
+    .Some(to.replace("&", "&amp;"))
 }
 
 /// `t` without the addresses behind its links.
@@ -179,24 +179,86 @@ pub fn quote_start(t: str) -> u64 {
     t.len
 }
 
-/// An address list in its parts. A comma inside quotes belongs to a name.
+/// Where the reader of an address header is: in quotes, in comments or between `<` and `>`.
+@derive(Copy) struct Scan { quoted: bool = false, deep: u64 = 0, angle: bool = false, escape: bool = false }
+
+/// Go past `c`. True when it means what it says: not escaped and not in quotes or a comment.
+fn Scan.step(mut s: Scan, c: u32) -> bool {
+    if s.escape { s.escape = false; return false }
+    if s.quoted || s.deep > 0 {
+        if c == '\\' { s.escape = true }
+        else if s.quoted { if c == '"' { s.quoted = false } }
+        else if c == '(' { s.deep += 1 } else if c == ')' { s.deep -= 1 }
+        return false
+    }
+    if c == '"' { s.quoted = true; return false }
+    if c == '(' { s.deep = 1; return false }
+    if c == '<' { s.angle = true } else if c == '>' { s.angle = false }
+    true
+}
+
+/// Someone in an address header. `name` is empty when only the address is there.
+pub struct Mailbox { name: str = "", email: str = "" }
+
+/// The first mailbox of `t`, as RFC 5322 writes one. What is in quotes or in a comment is never the address.
+pub fn mailbox(t: str) -> Mailbox {
+    let s = Scan {}
+    let (name, bare, note, inside): (str, str, str, str) = ("", "", "", "")
+    let at = false
+    for c in t.chars() {
+        let was = s
+        let plain = s.step(c)
+        if was.angle {
+            if plain && c == '>' {
+                return Mailbox { name: name.trim().clone(), email: inside.trim().clone() }
+            } else { inside.push_char(c) }
+            continue
+        }
+        if plain && c == '<' { continue }
+        if plain && at && (c == ',' || c == ';') { break }
+        if was.quoted == s.quoted && !s.escape { name.push_char(c) }
+        if was.deep > 0 || s.deep > 0 { if was.deep > 0 && s.deep > 0 && !s.escape { note.push_char(c) }; continue }
+        // Up to here it was the name of a group.
+        if plain && c == ':' && !at { bare = ""; continue }
+        if plain && c == '@' { at = true }
+        if !(plain && c == ';') { bare.push_char(c) }
+    }
+    // What never closes is only a character.
+    if s.quoted { return mailbox(t.replace("\"", "")) }
+    if s.deep > 0 { return mailbox(t.replace("(", "")) }
+    if s.angle { return mailbox(t.replace("<", "")) }
+    let email: str = bare.trim().clone()
+    Mailbox { name: if email.len > 0 { note.trim().clone() } else { name.trim_matches(";").trim_matches(":").trim().clone() }, email }
+}
+
+/// An address list in its parts, without the names of its groups.
 pub fn split_list(t: str) -> Vec<str> {
     let out: Vec<str> = []
     let part: str = ""
-    let quoted = false
+    let s = Scan {}
+    let at = false
     for c in t.chars() {
-        if c == '"' { quoted = !quoted }
-        if c == ',' && !quoted { out.push(std.mem.take(mut part)) } else { part.push_char(c) }
+        if s.step(c) && !s.angle {
+            if c == ',' || c == ';' { out.push(std.mem.take(mut part)); at = false; continue }
+            if c == ':' && !at { part = ""; continue }
+        }
+        if c == '@' && !s.quoted && s.deep == 0 { at = true }
+        part.push_char(c)
     }
-    // A quote that never closes cannot swallow the rest.
-    if quoted { return [p.clone() for p in std.text.split(t, ",")] }
+    // What never closes cannot swallow the rest.
+    if s.quoted || s.deep > 0 || s.angle { return [p.clone() for p in std.text.split(t, ",")] }
     out.push(move part)
     out
 }
+/// A name as an address header takes it: in quotes when a character in it could mean something.
+fn safe_name(name: str) -> str {
+    for b in std.bytes.of_str(name) { if one_of(b, b"()<>[]:;@\\,\"") { return "\"${name.replace("\\", "\\\\").replace("\"", "\\\"")}\"" } }
+    name.clone()
+}
 /// `Name <a@b>`, or only the address when there is no more to say.
 pub fn with_name(name: str, email: str) -> str {
-    if name.len == 0 || name.contains("@") || email.starts_with("${name}@") || name.contains("\"") || name.contains("<") { return email.clone() }
-    if name.contains(",") { "\"${name}\" <${email}>" } else { "${name} <${email}>" }
+    if name.len == 0 || name.contains("@") || email.starts_with("${name}@") { return email.clone() }
+    "${safe_name(name)} <${email}>"
 }
 
 /// A file of a mail that goes along with another one.
@@ -222,6 +284,8 @@ pub struct Outgoing {
     thread: u64 = 0
     reply_id: str = ""
     refs: str = ""
+    /// Gmail never answered when this was sent before, so it may be out already.
+    unsure: bool = false
 }
 
 /// A header value on one line, so nothing typed or received can add a header of its own.
@@ -252,18 +316,94 @@ fn header_word(t: str) -> str {
     out
 }
 
+/// Bytes in `charset` as text. Gmail hands over most text as UTF-8 whatever its header still says, so
+/// what reads as UTF-8 is taken as that.
+pub fn decode_text(b: [u8], charset: str) -> str {
+    let whole: Option<str> = try std.text.from_utf8_slice(b)
+    if whole is .Some(t) { return t }
+    match small(charset) {
+        "" | "us-ascii" | "ascii" | "iso-8859-1" | "latin1" | "windows-1252" | "cp1252" => std.text.from_windows_1252(b)
+        "iso-8859-15" | "latin9" => {
+            let out: str = ""
+            for c in b { match c { 0xA4u8 => out.push("€"), 0xA6u8 => out.push("Š"), 0xA8u8 => out.push("š"), 0xB4u8 => out.push("Ž"), 0xB8u8 => out.push("ž"), 0xBCu8 => out.push("Œ"), 0xBDu8 => out.push("œ"), 0xBEu8 => out.push("Ÿ"), _ => out.push_char(std.text.windows_1252_char(c)) } }
+            out
+        }
+        _ => std.text.from_utf8_lossy(b)
+    }
+}
+
+/// The RFC 2047 word at `open` of a header: its charset, its bytes and where it ends.
+fn encoded_word(t: str, open: u64) -> Option<(str, Vec<u8>, u64)> {
+    let b = std.bytes.of_str(t)
+    let q = open + 2 + seek(t[open + 2..t.len], "?")?
+    if q > open + 42 || q + 3 > t.len || b[q + 2] != '?' { return .None }
+    let end = q + 3 + seek(t[q + 3..t.len], "?=")?
+    let name = t[open + 2..q].clone()
+    // A language may follow the charset.
+    if seek(name, "*") is .Some(star) { name = name[0..star].clone() }
+    let out: Vec<u8> = []
+    if b[q + 1] == 'B' || b[q + 1] == 'b' {
+        let raw: Option<Vec<u8>> = try std.enc.base64_decode_vec_with(b[q + 3..end], .Standard, .Lenient)
+        out = raw?
+    } else if b[q + 1] == 'Q' || b[q + 1] == 'q' {
+        let i = q + 3
+        while i < end {
+            let n = if b[i] == '=' && i + 2 < end { hex(b, i + 1, 2) } else { 256u32 }
+            if n < 256u32 { out.push(n.to_u8()); i += 3; continue }
+            out.push(if b[i] == '_' { ' ' } else { b[i] })
+            i += 1
+        }
+    } else { return .None }
+    .Some((small(name), out, end + 2))
+}
+
+/// A header with its encoded words read. Words in a row are one run of bytes, since some mail is split in
+/// the middle of a character. In an address `list` a decoded name is quoted, so it can never be an address.
+pub fn header_text(t: str, list: bool) -> str {
+    // As it was sent a header is ASCII. Anything else has been decoded by Gmail.
+    if !t.contains("=?") || !is_ascii(t) { return t.clone() }
+    let out: str = ""
+    let s = Scan {}
+    let run: Vec<u8> = []
+    let set: str = ""
+    let at: u64 = 0
+    let from: u64 = 0
+    while seek(t[from..t.len], "=?") is .Some(rel) {
+        let open = from + rel
+        let .Some(w) = encoded_word(t, open) else { from = open + 2; continue }
+        let (name, bytes, end) = w
+        let gap = t[at..open]
+        if run.len() == 0 || gap.trim().len > 0 || name != set {
+            push_decoded(mut out, s, run, set, list)
+            run.clear()
+            if at == 0 || gap.trim().len > 0 { out.push(gap); for c in gap.chars() { let _ = s.step(c) } }
+        }
+        set = name
+        run.append_copy(bytes)
+        at = end
+        from = end
+    }
+    push_decoded(mut out, s, run, set, list)
+    out.push(t[at..t.len])
+    out
+}
+fn push_decoded(mut out: str, s: Scan, bytes: Vec<u8>, set: str, list: bool) {
+    if bytes.len() == 0 { return }
+    let text: str = ""
+    for c in decode_text(bytes, set).chars() { if c >= 32u32 && c != 127u32 { text.push_char(c) } else { text.push(" ") } }
+    out.push(if !list { text } else if s.quoted { text.replace("\\", "\\\\").replace("\"", "\\\"") } else { safe_name(text) })
+}
+
 /// Encode only the names of an address list; the addresses must stay as they are.
 fn address_list(t: str) -> str {
     let out: str = ""
     for part in split_list(one_line(t)) {
-        let p = part.trim()
-        if p.len == 0 { continue }
+        let m = mailbox(part)
+        if m.email.len == 0 { continue }
         if out.len > 0 { out.push(", ") }
-        if seek(p, "<") is .Some(lt) {
-            let name = p[0..lt].trim()
-            if name.len > 0 { out.push(if is_ascii(name) { name.clone() } else { header_word(name.trim_matches("\"")) }); out.push(" ") }
-            out.push(p[lt..p.len])
-        } else { out.push(p) }
+        if m.name.len == 0 { out.push(m.email); continue }
+        out.push(if is_ascii(m.name) { safe_name(m.name) } else { header_word(m.name) })
+        out.push(" <${m.email}>")
     }
     out
 }
@@ -330,21 +470,13 @@ fn push_base64(mut out: str, data: [u8]) {
 }
 
 /// The address inside `Name <a@b>`, or the text itself.
-pub fn address_of(t: str) -> str {
-    if seek(t, "<") is .Some(lt) {
-        if seek(t[lt..t.len], ">") is .Some(gt) { return t[lt + 1..lt + gt].trim().clone() }
-    }
-    t.trim().clone()
-}
+pub fn address_of(t: str) -> str { mailbox(t).email }
 
 /// The name inside `"Name" <a@b>`, or the part of the address before the `@`.
 pub fn name_of(t: str) -> str {
-    if seek(t, "<") is .Some(lt) {
-        let n = t[0..lt].trim().trim_matches("\"")
-        if n.len > 0 { return n.clone() }
-    }
-    let a = address_of(t)
-    if seek(a, "@") is .Some(i) { a[0..i].clone() } else { move a }
+    let m = mailbox(t)
+    if m.name.len > 0 { return m.name }
+    if seek(m.email, "@") is .Some(i) { m.email[0..i].clone() } else { m.email }
 }
 
 /// Whether every recipient looks like an address, so a typo is caught before it is sent.

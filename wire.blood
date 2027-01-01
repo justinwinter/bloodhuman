@@ -9,7 +9,7 @@ pub struct Req {
     bearer: str = ""
     kind: str = ""
     body: str = ""
-    /// A file the body waits in while it is sent, for one too large for curl's settings.
+    /// A new file the body waits in while it is sent, for one too large for curl's settings.
     spool: str = ""
 }
 
@@ -62,16 +62,27 @@ pub layer Wire.Curl: Wire needs { std.sys.Fs, std.sys.Process } {
         if req.body.starts_with("@") { return Resp {} }
         if req.spool.len > 0 {
             let put = try {
-                let f = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(req.spool), .ReadWriteCreateTrunc, 0o600u32)?
+                let f = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(req.spool), .ReadWriteCreateNew, 0o600u32)?
                 defer std.sys.Fs.close_quiet(move f)
-                std.sys.Fs.write_all(f, std.bytes.of_str(req.body))?
+                let wrote = try { std.sys.Fs.write_all(f, std.bytes.of_str(req.body))? }
+                if wrote is .Err(_) { std.sys.Fs.remove(req.spool)? }
+                wrote is .Ok(_)
             }
             // Nothing was sent, which is not the same as no answer.
-            if put is .Err(_) { return Resp { status: 507 } }
+            if !(put is .Ok(true)) { return Resp { status: NO_ROOM } }
         }
         let ran = run_tool("/usr/bin/curl", ["-q", "--proto", "=https", "-K", "-"], req.config())
         if req.spool.len > 0 { let _ = try std.sys.Fs.remove(req.spool) }
         let .Some(out) = move ran else { return Resp {} }
-        Resp { status: std.num.parse_u64(out.stderr.trim()) ?? 0, body: out.stdout.clone() }
+        answer(out)
     }
+}
+
+/// The answer could not even be asked for: this Mac did not take the spool file.
+pub const NO_ROOM: u64 = 507
+
+/// What curl brought back. It ends with an error when the answer broke off, and half an answer is none.
+fn answer(out: std.sys.Output) -> Resp {
+    if !(out.status is .Code(0u8)) { return Resp {} }
+    Resp { status: std.num.parse_u64(out.stderr.trim()) ?? 0, body: out.stdout.clone() }
 }

@@ -173,7 +173,7 @@ test "a key in the reader acts on the open thread, even after a sync took it out
     s.hear(.Settled { op: s.pending[0] })
     s.hear(.Inbox { ids: [1, 3, 4, 5, 9], whole: true })
     act(mut s, [.Done])
-    assert inbox(s, 3) && s.pending[0] == Op { id: 2, kind: .Archive }
+    assert inbox(s, 3) && s.pending[0] == Op { id: 2, kind: .Archive, n: 2 }
     // Then the reader moves on to the thread that took its place.
     assert s.screen == .Reader && s.reading == 3
 }
@@ -274,22 +274,71 @@ test "a new mail does not act on the thread behind it" {
     assert s.pending.len() == 0
 }
 
-test "the calendar never saves an event without knowing its zone, and asks before deleting" {
+test "a new event goes out in Greenwich time, and a deleted one is asked about twice" {
     let s = desk()
+    s.zone = -18000
+    s.shifts = []
     s.fill_week()
     let n = s.cal.events.len()
-    s.cal.zone = ""
     act(mut s, [.Week, .NewEvent])
     s.cal.title = "x"
+    s.cal.when = "jan 5 10 pm - 11 pm"
     s.person_jobs.clear()
     act(mut s, [.SaveEvent])
-    for j in s.person_jobs { assert j is .Add { .. } == false }
-    act(mut s, [.Back])
+    let out: str = ""
+    for j in s.person_jobs { if j is .Add { event } { out = event_json(event) } }
+    assert out.contains("-01-06T03:00:00Z") && out.contains("-01-06T04:00:00Z")
+    assert s.cal.events[n].from.min == 1320
+    s.hear(.EventDone { why: "Not saved", done: "" })
+    assert s.cal.events.len() == n && s.toast == "Not saved"
     on(mut s, .Tap(.Event(2)))
     act(mut s, [.DropEvent])
     assert s.cal.events.len() == n && s.cal.sure
     act(mut s, [.DropEvent])
     assert s.cal.events.len() == n - 1
+}
+
+test "the app waits for Google to confirm an event before it closes" {
+    let s = desk()
+    act(mut s, [.Week, .NewEvent])
+    s.cal.title = "x"
+    act(mut s, [.SaveEvent, .Quit])
+    assert !s.quit && s.quitting
+    s.hear(.EventDone { why: "", done: "Event created" })
+    on(mut s, .Tick)
+    assert s.quit
+    let t = desk()
+    act(mut t, [.Week, .NewEvent, .SaveEvent, .Quit])
+    t.hear(.EventDone { why: "The event was not saved.", done: "" })
+    on(mut t, .Tick)
+    assert !t.quit && !t.quitting
+}
+
+test "events read on the clock here, and reading a week again adds nothing" {
+    let s = desk()
+    s.zone = -18000
+    s.shifts = []
+    let row = "{\"id\":\"a\",\"start\":{\"dateTime\":\"2027-01-05T09:30:00+05:30\"},\"end\":{\"dateTime\":\"2027-01-04T22:00:00-08:00\"}}"
+    let .Some(e) = read_event(row, "c", 0u8) else { assert false; return }
+    // 04:00 and 06:00 in Greenwich.
+    assert e.from.min == 240 && e.to.min == 360 && e.from.day == e.to.day
+    let sunday = e.from.day - week_day(e.from.day)
+    let edge = Event { id: "b", from: Moment { day: sunday + 7, min: 900 }, to: Moment { day: sunday + 7, min: 960 } }
+    for _ in 0..3 { s.hear(.Events { from: sunday, events: [e.clone(), edge.clone()], calendars: ["c"] }) }
+    assert s.cal.events.len() == 1
+    assert s.cal.events[0].from.day == e.from.day - 1 && s.cal.events[0].from.min == 1380
+    for _ in 0..2 { s.hear(.Events { from: sunday + 7, events: [edge.clone()], calendars: ["c"] }) }
+    assert s.cal.events.len() == 2
+    for name in ["2027-01-05", "2027-01-05T10:00:00Z"] { assert read_moment(name) is .Some(_) }
+}
+
+test "an end time that says its half of the day is never changed" {
+    let now = moment_at(1_798_743_780u32, -18000)
+    let said: [(str, str); 6] = [
+        ("fri 8pm - 9am", "Fri, Jan 1 8:00 PM - 9:00 AM"), ("fri 09:00 - 23:00", "Fri, Jan 1 9:00 AM - 11:00 PM"), ("fri 8 pm - 9", "Fri, Jan 1 8:00 PM - 9:00 PM")
+        ("fri 2 - 3 pm", "Fri, Jan 1 2:00 PM - 3:00 PM"), ("fri 03:00 - 04:00", "Fri, Jan 1 3:00 AM - 4:00 AM"), ("fri 9 am - 10 pm", "Fri, Jan 1 9:00 AM - 10:00 PM")
+    ]
+    for p in said { let got = read_when(p.0, now); assert got is .Some(_); if got is .Some(g) { assert event_words(g.0, g.1) == p.1 } }
 }
 
 test "typed times mean what they say" {
@@ -359,4 +408,231 @@ test "a new tab takes its mail at once, and undo brings the old ones back" {
     assert s.prefs.splits.len() == 2
     s.tap(.Set(200))
     assert s.prefs.splits.len() == 1
+}
+
+test "a sign-in that came to nothing leaves the one that was there" {
+    let s = desk()
+    act(mut s, [.SignIn])
+    s.hear(.NotSignedIn { why: "You signed in as b@x.example. This account is a@x.example." })
+    assert s.linked && s.sign_in == .No && s.toast.contains("This account is a@x.example.")
+    s.linked = false
+    act(mut s, [.SignIn])
+    s.hear(.NotSignedIn { why: "no" })
+    assert s.sign_in == .Ask && s.trouble == "no"
+}
+
+test "a draft that takes another's place is put in the Mac's text view, whatever has the keyboard" {
+    let s = desk()
+    s.write_to("new@x.example?subject=hi")
+    assert s.new_draft && s.focus == .Some(.Subject) && s.draft.body == ""
+    s.new_draft = false
+    act(mut s, [.Back, .Compose])
+    assert s.new_draft
+    let o = desk()
+    o.screen = .Compose
+    s.new_draft = false
+    s.swap_with(mut o)
+    assert s.new_draft
+}
+
+/// Let time pass as the loop around the app does, and say whether it closed.
+fn closes(mut s: State, mut o: State, turns: u64) -> bool {
+    for _ in 0..turns { s.now += 1u32; o.now = s.now; on(mut s, .Tick); on(mut o, .Tick); s.close_both(mut o); if s.quit { return true } }
+    false
+}
+
+test "only a second press drops the other account's draft, not the time it takes to send" {
+    let s = desk()
+    let o = State { second: true, now: s.now, linked: true, me: "b@two.example" }
+    on(mut o, .Body("keep me"))
+    act(mut s, [.Compose])
+    s.draft.to = "a@b.example"
+    act(mut s, [.Send, .Quit])
+    s.hear(.Sent)
+    assert !closes(mut s, mut o, 20) && s.draft.body == "" && o.draft.body == "keep me"
+    act(mut s, [.Quit])
+    assert !closes(mut s, mut o, 1) && s.toast.contains("b@two.example")
+    act(mut s, [.Quit])
+    assert closes(mut s, mut o, 1)
+}
+
+test "a draft begun while the other account sends is asked about" {
+    let s = desk()
+    let o = State { second: true, now: s.now, linked: true, sending: true }
+    act(mut s, [.Quit])
+    assert !closes(mut s, mut o, 1) && o.quitting
+    on(mut s, .Body("new"))
+    o.hear(.Sent)
+    assert !closes(mut s, mut o, 20) && s.draft.body == "new"
+    act(mut s, [.Quit, .Quit])
+    assert closes(mut s, mut o, 1)
+}
+
+test "a yes to dropping a draft ends when something new is written or comes back" {
+    let s = desk()
+    s.sending = true
+    on(mut s, .Body("one"))
+    act(mut s, [.Quit, .Quit])
+    assert s.quitting
+    on(mut s, .Body("one two"))
+    s.hear(.Sent)
+    assert !quits(mut s, .Tick) && !s.quitting && s.toast.contains("unsent draft")
+    s.sending = true
+    act(mut s, [.Quit])
+    s.hear(.NotSent { mail: Outgoing { to: "a@b.example" }, why: "no", unsure: false })
+    assert !quits(mut s, .Do(.Quit))
+}
+
+fn archives(s: State) -> u64 { let n: u64 = 0; for o in s.pending { if o.kind == .Archive { n += 1 } }; n }
+
+/// A desk with thread 1 open and an answer to it ready.
+fn answering() -> State {
+    let s = desk()
+    act(mut s, [.Open])
+    s.hear(.Opened { id: 1, letters: [Letter { email: "one@x.example", message_id: "<1>" }], hist: 1 })
+    act(mut s, [.Reply])
+    on(mut s, .Body("yes"))
+    s.pending.clear()
+    s
+}
+fn sent(mut s: State) -> Outgoing {
+    s.now += UNDO_SECONDS
+    s.person_jobs.clear()
+    on(mut s, .Tick)
+    for j in s.person_jobs { if j is .Send { mail } { return mail.clone() } }
+    Outgoing {}
+}
+
+test "send and mark done archives when the mail is out, and not when it is not" {
+    let s = answering()
+    act(mut s, [.SendDone])
+    assert !inbox(s, 1) && archives(s) == 0
+    // A sync meanwhile does not put it back in the list.
+    s.hear(.Fresh { threads: [mail(1, 1_799_999_001u32, IMPORTANT)] })
+    assert !inbox(s, 1)
+    let m = sent(mut s)
+    s.pending.clear()
+    s.hear(.NotSent { mail: m, why: "no", unsure: false })
+    assert inbox(s, 1) && archives(s) == 0 && s.draft.body == "yes"
+    act(mut s, [.SendDone])
+    let _ = sent(mut s)
+    s.pending.clear()
+    s.hear(.Sent)
+    assert !inbox(s, 1) && s.pending.len() == 1 && s.pending[0].id == 1 && s.pending[0].kind == .Archive
+    act(mut s, [.Undo])
+    assert inbox(s, 1) && s.pending[1].kind == .Unarchive
+    // Sent without the mark, it stays.
+    act(mut s, [.Reply])
+    on(mut s, .Body("again"))
+    act(mut s, [.Send])
+    let _ = sent(mut s)
+    s.hear(.Sent)
+    assert inbox(s, 1)
+}
+
+test "a mail that may be out says so until someone decides to send it again" {
+    let s = answering()
+    act(mut s, [.Send])
+    let m = sent(mut s)
+    s.hear(.NotSent { mail: m, why: "lost", unsure: true })
+    assert s.draft.unsure && s.draft_name("Draft") == "Maybe sent already"
+    act(mut s, [.Send])
+    assert s.outbox is .None && s.screen == .Compose && s.toast.contains("Look in Sent")
+    act(mut s, [.Send])
+    assert s.outbox is .Some(_)
+    // A clear refusal of the second try says nothing about the first.
+    let again = sent(mut s)
+    s.hear(.NotSent { mail: again, why: "no", unsure: false })
+    assert s.draft.unsure
+    // Each time it comes back it is asked about again.
+    act(mut s, [.Discard, .Undo, .Send])
+    assert s.outbox is .None
+    // Another mail is not in doubt.
+    act(mut s, [.Discard, .Compose])
+    assert !s.draft.unsure
+}
+
+test "the other account and a parked mail do not say not sent when nobody knows" {
+    let s = desk()
+    let o = State { second: true, now: s.now, me: "b@two.example" }
+    o.draft.touched = true
+    s.hear_mate(mut o, .NotSent { mail: Outgoing { to: "x@y.example" }, why: "lost", unsure: true })
+    assert s.trouble.contains("may not have been sent") && o.trouble.contains("may not have been sent")
+    assert o.parked[0].unsure
+}
+
+test "a reply waiting for its thread is off when another one is opened" {
+    let s = desk()
+    act(mut s, [.Reply])
+    assert !s.go_on() && s.then is .Some(_)
+    on(mut s, .Tap(.Row(2)))
+    s.hear(.Opened { id: 3, letters: [Letter { email: "three@x.example" }], hist: 1 })
+    assert s.go_on() && s.then is .None && s.screen == .Reader
+    act(mut s, [.Back, .Top, .Reply])
+    s.hear(.Opened { id: 1, letters: [Letter { email: "one@x.example" }], hist: 1 })
+    assert s.go_on() && s.screen == .Compose && s.draft.to == "one@x.example"
+}
+
+test "text fetched before an answer came in is not taken for the newest" {
+    let s = desk()
+    act(mut s, [.Open])
+    let new = mail(1, 1_799_999_500u32, IMPORTANT)
+    new.hist = 2
+    s.person_jobs.clear()
+    s.hear(.Fresh { threads: [new] })
+    assert s.person_jobs.len() == 1 && s.person_jobs[0] is .Open { hist, .. } && hist == 2
+    s.hear(.Opened { id: 1, letters: [Letter { text: "old" }], hist: 1 })
+    // It is shown until the newer one is here, which is asked for once.
+    assert s.person_jobs.len() == 1 && s.letters() is .Some(_)
+    s.hear(.Opened { id: 1, letters: [Letter { text: "old" }, Letter { text: "new" }], hist: 2 })
+    s.hear(.Opened { id: 1, letters: [Letter { text: "old" }], hist: 1 })
+    assert s.letters() is .Some(o) && s.opened[o].letters.len() == 2
+    // Fetched ahead and out of date: opening the thread asks again.
+    let far = desk()
+    far.hear(.Opened { id: 1, letters: [Letter { text: "old" }], hist: 7 })
+    far.person_jobs.clear()
+    act(mut far, [.Open])
+    let asked: u64 = 0
+    for j in far.person_jobs { if j is .Open { id, .. } { if id == 1 { asked += 1 } } }
+    assert asked == 1
+}
+
+test "each change is settled once, whatever has the same thread and kind" {
+    let s = desk()
+    act(mut s, [.Star, .Star, .Star])
+    assert s.pending[0].n == 1 && s.pending[2].n == 3
+    let first = s.pending[0]
+    s.hear(.Settled { op: first })
+    s.hear(.Settled { op: first })
+    assert s.pending.len() == 2 && s.pending[1].n == 3
+}
+
+test "waking one reminder early leaves the others alone, and undo sets it again" {
+    let s = desk()
+    let later = s.now + 9000u32
+    for id in [2u64, 3, 4] { if s.store.find(id) is .Some(i) { s.store.rows[i].snooze = later; s.store.rows[i].set(INBOX, false) } }
+    act(mut s, [.Reminders, .Down, .Down])
+    assert at(s) == 4
+    s.pending.clear()
+    act(mut s, [.NotDone])
+    assert s.pending.len() == 1 && s.pending[0].id == 4 && inbox(s, 4) && !inbox(s, 2) && !inbox(s, 3)
+    act(mut s, [.Undo])
+    assert !inbox(s, 4) && s.store.find(4) is .Some(i) && s.store.rows[i].asleep() && s.store.rows[i].snooze == later
+}
+
+test "trash and spam end a reminder, and undo gives it back" {
+    for gone in [Act.Trash, Act.Spam] {
+        let s = desk()
+        let due = s.now + 60u32
+        s.snooze(due)
+        act(mut s, [.Reminders])
+        assert at(s) == 1
+        act(mut s, [gone, .Undo])
+        assert s.store.find(1) is .Some(i) && s.store.rows[i].asleep() && s.store.rows[i].snooze == due && !inbox(s, 1)
+        act(mut s, [gone])
+        s.now += 61u32
+        let n = s.pending.len()
+        on(mut s, .Tick)
+        assert s.pending.len() == n && !inbox(s, 1)
+    }
 }

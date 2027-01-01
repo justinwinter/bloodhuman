@@ -26,9 +26,9 @@ pub struct Week {
     /// How far the day is scrolled.
     off: f32 = 0.0
     events: Vec<Event> = []
+    /// New and deleted events Google has not confirmed yet.
+    open: u64 = 0
     calendars: Vec<str> = []
-    /// The time zone of the main calendar, by name.
-    zone: str = ""
     /// The first day `events` were asked for.
     from: i64 = 0
     /// The event that is open, or `.None` for a new one.
@@ -63,12 +63,36 @@ fn State.load_week(mut s: State) {
     if s.screen == .Week && s.linked { s.person_jobs.push(.Week { from: s.sunday() }) }
 }
 
-fn Week.take(mut c: Week, from: i64, move events: Vec<Event>, move calendars: Vec<str>, move zone: str) {
-    c.events.retain { e => e.from.day >= from + 7 || e.to.day < from }
-    for e in events { c.events.push(e.clone()) }
-    c.calendars = move calendars
-    c.zone = move zone
-    c.from = from
+/// Put the week from day `from` in place of what was known about it. `events` are in Greenwich time and become local.
+fn State.take_week(mut s: State, from: i64, move events: Vec<Event>, move calendars: Vec<str>) {
+    // Events Google has not confirmed yet stay, and so do the weeks nearby.
+    let waiting = s.cal.open > 0
+    s.cal.events.retain { e => if e.id.len == 0 { waiting } else { (e.from.day >= from + 7 || e.to.day < from) && e.from.day < from + 70 && e.to.day > from - 70 } }
+    for e in events {
+        let e = e.clone()
+        if !e.whole { e.from = s.clock(e.from); e.to = s.clock(e.to) }
+        // Google was asked for a day more on both sides. Those days come with their own week.
+        if e.from.day < from + 7 && e.to.day >= from { s.cal.events.push(e) }
+    }
+    s.cal.calendars = move calendars
+    s.cal.from = from
+}
+/// A moment in Greenwich as it reads on the clock here.
+fn State.clock(s: State, m: Moment) -> Moment { let t = m.unix(0); moment_at(t, s.zone_at(t)) }
+/// The other way around.
+fn State.greenwich(s: State, m: Moment) -> Moment { moment_at(s.unix(m), 0) }
+
+/// Google answered about a new or a deleted event. `why` is empty when it went well.
+fn State.event_done(mut s: State, move why: str, done: str) {
+    s.cal.open = s.cal.open.saturating_sub(1)
+    if why.len > 0 {
+        s.stay()
+        if s.cal.open == 0 { s.cal.events.retain { e => e.id.len > 0 } }
+        s.say(why)
+    } else {
+        s.say(done)
+    }
+    s.load_week()
 }
 
 fn Week.typed(mut c: Week, f: Field, move x: str) {
@@ -110,16 +134,17 @@ fn State.save_event(mut s: State) {
     let .Some(got) = (if s.cal.when == s.cal.slot_words { s.cal.slot } else { read_when(s.cal.when, moment_at(s.now, s.zone)) }) else { s.say("When is it? Try: fri 2pm - 3pm"); return }
     if s.cal.guests.trim().len > 0 && !good_recipients(s.cal.guests) { s.say("Check the guests' addresses"); return }
     if !s.linked { s.say("Sign in first"); return }
-    // Without the calendar's zone the event would land at another hour.
-    if s.cal.zone.len == 0 { s.say("The calendar is still loading. Try again in a moment."); s.load_week(); return }
     let title = if s.cal.title.trim().len > 0 { s.cal.title.trim().clone() } else { "(No title)" }
     let e = Event { title, from: got.0, to: got.1, place: s.cal.place.clone(), notes: s.cal.notes.clone(), guests: s.cal.guests.clone(), calendar: "primary" }
     // On screen at once; Google's own copy takes its place.
     s.cal.events.push(e.clone())
     s.cal.day = e.from.day
-    s.person_jobs.push(.Add { event: e, zone: s.cal.zone.clone() })
+    e.from = s.greenwich(e.from)
+    e.to = s.greenwich(e.to)
+    s.person_jobs.push(.Add { event: e })
+    s.cal.open += 1
     s.panel = .None
-    s.say("Event created")
+    s.say("Saving the event")
 }
 
 fn State.drop_event(mut s: State) {
@@ -129,7 +154,7 @@ fn State.drop_event(mut s: State) {
     let gone = s.cal.events[i].clone()
     let _ = try s.cal.events.remove(i)
     s.panel = .None
-    if gone.id.len > 0 { s.person_jobs.push(.Remove { calendar: gone.calendar.clone(), id: gone.id.clone() }); s.undo.push(.Event); s.say("Event deleted") }
+    if gone.id.len > 0 { s.person_jobs.push(.Remove { calendar: gone.calendar.clone(), id: gone.id.clone() }); s.cal.open += 1; s.undo.push(.Event); s.say("Deleting the event") }
 }
 
 fn week_key(s: State, ch: u32, shift: bool) -> Press {

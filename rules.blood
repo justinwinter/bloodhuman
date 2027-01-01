@@ -111,7 +111,7 @@ pub fn needs_fetch(splits: Vec<Split>) -> bool { for p in splits { let r = small
 
 @derive(Eq) pub struct Prefs {
     theme: Theme = .Auto
-    /// Load the pictures in mail.
+    /// Load the pictures in mail without asking.
     pictures: bool = true
     /// Put Gmail's signature under new mail.
     sign: bool = true

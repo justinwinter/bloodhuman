@@ -187,13 +187,41 @@ test "send and mark done" {
     if press(s, ENTER, true, true, false) is .Do(m) { on(mut s, m) } else { assert false }
     assert s.outbox is .Some(_) && s.view.len() == n - 1
     assert s.store.find(id) is .Some(i) && !s.store.rows[i].has(INBOX)
-    // The first undo takes the mail back, the second the thread.
+    // Gmail hears nothing before the mail is out, and undo takes both back.
+    assert archives(s) == 0
     on(mut s, .Do(.Undo))
     assert s.outbox is .None && s.screen == .Compose
+    assert s.view.len() == n && s.store.find(id) is .Some(k) && s.store.rows[k].has(INBOX)
 }
 
 test "in the dark nothing stays white, and by day nothing changes" {
     assert night(PAPER) == 0x1B1B1Bu32 && night(INK) == 0xECECECu32 && night(WHITE) == WHITE
     // Grays stay gray, so that a tile still takes one byte a pixel.
     for c in [0xF6F6F6u32, 0x808080u32, 0x222222u32] { let n = night(c); assert n & 255u32 == n >> 8u32 & 255u32 && n & 255u32 == n >> 16u32 }
+}
+
+test "a hundred thousand links are only a list" {
+    let t: str = ""
+    for _ in 0..100_000 { t.push("a \u{2}https://a.example\u{3}b\u{4}") }
+    let out: Vec<Run> = []
+    push_links(mut out, t, plain(INK, 14u8))
+    assert out.len() == 200_000 && out[199_999].to == "https://a.example" && out[199_998].text == "a "
+}
+
+test "file 101 of a mail is its own" {
+    let s = State { linked: true, screen: .Reader, reading: 1 }
+    let files: Vec<File> = [File { name: "f${i}", id: "${i}" } for i in 0..130u64]
+    s.opened.push(Opened { id: 1, hist: 0, letters: [Letter { id: "m", text: "x", files }] })
+    s.spread.push(0)
+    s.read_off = 100.0
+    s.h = 9000.0
+    let taps: Vec<Tap> = []
+    for c in draw(s) { for h in c.hits { if h.tap is .File(_, _) { taps.push(h.tap) } } }
+    assert taps.len() == 130
+    for t in taps { on(mut s, .Tap(t)) }
+    assert s.person_jobs.len() == 130 && s.person_jobs[100] is .Fetch { mail, file } && mail == "m" && file.name == "f100"
+    // A click on what is gone since does nothing.
+    on(mut s, .Tap(.File(1, 0)))
+    on(mut s, .Tap(.File(0, 130)))
+    assert s.person_jobs.len() == 130
 }

@@ -3,6 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 out=$(mktemp -d)
+trap 'rm -r "$out"' EXIT
 blood build main.blood --target macos-arm64 --emit ir -o "$out/ir"
 llvm-link-19 -S "$out"/ir/*.ll -o "$out/all.ll"
 # Function names are only used in crash reports. Ship without them, like any stripped app.

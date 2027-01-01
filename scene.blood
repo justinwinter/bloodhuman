@@ -91,7 +91,7 @@ fn darken(mut all: Vec<Scene>) {
 @derive(Copy, Eq) pub struct Spot { at: Area, round: f32, color: u32 }
 /// An icon, centred on `x`, `y`.
 @derive(Copy, Eq) pub struct Mark { icon: Icon, x: f32, y: f32, size: f32, color: u32 }
-@derive(Copy, Eq) pub enum Tap { Row(u64), Tab(u8), Do(Act), Pick(u64), Letter(u64), Menu(u64), Word(u64), Thread(u64), File(u64), Slot(u32), Event(u64), Day(i64), Drop(u64), Answer(u64), Set(u64) }
+@derive(Copy, Eq) pub enum Tap { Row(u64), Tab(u8), Do(Act), Pick(u64), Letter(u64), Menu(u64), Word(u64), Thread(u64), File(u64, u64), Pictures(u64), Slot(u32), Event(u64), Day(i64), Drop(u64), Answer(u64), Set(u64) }
 @derive(Copy) pub struct Hit { at: Area, tap: Tap }
 
 /// What is drawn, back to front.

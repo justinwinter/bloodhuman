@@ -16,6 +16,8 @@ pub struct Session {
     access: str = ""
     /// When `access` stops working, on the monotonic clock.
     until: u64 = 0
+    /// Whose it is, after a fresh sign-in.
+    me: str = ""
 }
 
 pub fn home() -> str needs { std.sys.Env } { "${std.sys.Env.var("HOME") ?? "."}/.bloodhuman" }
@@ -24,6 +26,34 @@ pub fn home() -> str needs { std.sys.Env } { "${std.sys.Env.var("HOME") ?? "."}/
 pub fn first_home(dir: str) -> str { if dir.ends_with("/2") { dir[0..dir.len - 2].clone() } else { dir.clone() } }
 /// The name an account's sign-in has in the Keychain.
 fn holder(dir: str) -> str { if dir.ends_with("/2") { "bloodhuman2" } else { "bloodhuman" } }
+
+/// The address this account belongs to, empty before its first sign-in.
+fn owner(dir: str) -> str needs { std.sys.Fs } {
+    let t: Option<str> = try std.sys.Fs.read_text("${dir}/account")
+    (t ?? "").trim().clone()
+}
+fn keep_owner(dir: str, me: str) needs { std.sys.Fs } { if owner(dir).len == 0 { let _ = write_own("${dir}/account", std.bytes.of_str(me)) } }
+
+/// Why `me` may not sign in to the account of `mine`, or to a new one when `other` is here too. Empty when it may.
+fn wrong_account(me: str, mine: str, other: str) -> str {
+    if mine.len > 0 && small(me) != small(mine) { return "You signed in as ${me}. This account is ${mine}." }
+    if small(me) == small(other) { return "You signed in as ${me}, which is already your other account." }
+    ""
+}
+
+/// The address `token` belongs to, when the account in `dir` may have it. An account never changes hands: its
+/// drafts and waiting changes would go out under another name.
+fn claim(token: str, dir: str) -> Result<str, Fault> needs { Wire, std.sys.Fs } {
+    match whoami(token) {
+        .Err(f) => .Err(f)
+        .Ok(me) => {
+            if me.len == 0 { return .Err(.Refused { why: "no address came with the sign-in" }) }
+            let first = first_home(dir)
+            let why = wrong_account(me, owner(dir), owner(if first == dir { "${dir}/2" } else { first }))
+            if why.len > 0 { .Err(.Here { why }) } else { .Ok(me) }
+        }
+    }
+}
 
 /// The Google "Desktop app" client the user made. See the README.
 pub fn read_client(dir: str) -> Option<Client> needs { std.sys.Fs } {
@@ -99,9 +129,10 @@ fn secret_word(n: u64) -> Option<str> needs { std.sys.Random } {
     .Some(std.enc.base64_str(raw?, .UrlNoPad))
 }
 
-/// Open Google's page and wait up to five minutes for its answer on a local address.
+/// Open Google's page and wait up to five minutes for its answer on a local address. The sign-in that was there
+/// stays until the new one is known to be for the same account.
 pub fn sign_in(client: Client, dir: str) -> Result<Session, Fault>
-    needs { Wire, std.sys.Clock, std.sys.Net, std.sys.Process, std.sys.Random } {
+    needs { Wire, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random } {
     let bad = Fault.Refused { why: "this Mac could not open a local address for the answer" }
     let .Some(verifier) = secret_word(48) else { return .Err(bad) }
     let .Some(state) = secret_word(24) else { return .Err(bad) }
@@ -134,8 +165,11 @@ pub fn sign_in(client: Client, dir: str) -> Result<Session, Fault>
     match ask_token(form) {
         .Err(f) => .Err(f)
         .Ok(a) => {
+            let me = match claim(a.access_token, dir) { .Ok(m) => m, .Err(f) => return .Err(f) }
             if !save_refresh(a.refresh_token, dir) { return .Err(.Refused { why: "the Keychain did not save the sign-in" }) }
-            .Ok(Session { client: client.clone(), refresh: a.refresh_token.clone(), access: a.access_token.clone(), until: std.sys.Clock.now() + 1_800_000_000_000 })
+            let _ = try std.sys.Fs.create_dir_mode(dir, 0o700u32)
+            keep_owner(dir, me)
+            .Ok(Session { me, client: client.clone(), refresh: a.refresh_token.clone(), access: a.access_token.clone(), until: std.sys.Clock.now() + 1_800_000_000_000 })
         }
     }
 }

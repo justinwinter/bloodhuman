@@ -5,7 +5,13 @@ namespace bloodhuman
 pub enum Kind { Archive, Unarchive, Trash, Untrash, Read, Unread, Star, Unstar, Spam, NotSpam }
 
 @derive(Copy, Eq, Show)
-pub struct Op { id: u64, kind: Kind }
+pub struct Op {
+    /// The thread.
+    id: u64
+    kind: Kind
+    /// Which change this is, counted up from 1. The same thread can have the same change twice.
+    n: u64 = 0
+}
 
 fn Kind.code(k: Kind) -> u8 {
     match k { .Archive => 0u8, .Unarchive => 1u8, .Trash => 2u8, .Untrash => 3u8, .Read => 4u8, .Unread => 5u8, .Star => 6u8, .Unstar => 7u8, .Spam => 8u8, .NotSpam => 9u8 }
@@ -36,7 +42,8 @@ pub fn Kind.done(k: Kind) -> str {
 /// Show the change at once, before Gmail has heard of it.
 pub fn Row.apply(mut r: Row, k: Kind) {
     match k {
-        .Archive | .Trash | .Spam => { r.set(INBOX, false); if r.has(WOKE) { r.snooze = 0u32; r.set(WOKE, false) } }
+        // Mail that was thrown away does not come back with its reminder.
+        .Archive | .Trash | .Spam => { r.set(INBOX, false); if r.has(WOKE) || k != .Archive { r.snooze = 0u32; r.set(WOKE, false) } }
         .Untrash => {}
         .Unarchive | .NotSpam => r.set(INBOX, true)
         .Read => r.set(UNREAD, false)

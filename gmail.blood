@@ -20,6 +20,8 @@ pub struct Letter {
     text: str = ""
     /// The mail as a page, when it is more than text.
     html: str = ""
+    /// The page asks for pictures from the web.
+    remote: bool = false
     /// Where quoted history starts in `text`.
     quote: u64 = 0
     files: Vec<File> = []
@@ -30,9 +32,13 @@ pub struct Letter {
     mine: bool = false
 }
 
-@derive(Eq) pub struct File { name: str = "", size: u64 = 0, id: str = "" }
+/// A file in a mail. Gmail gives an `id` to ask for it by, or the bytes of a small one at once in `data`.
+@derive(Eq) pub struct File { name: str = "", size: u64 = 0, id: str = "", data: str = "" }
 
-pub enum Fault { Offline, SignIn, Busy, Refused { why: str } }
+pub enum Fault { Offline, SignIn, Busy, Refused { why: str }
+    /// Something that is not Gmail's doing, in a whole sentence.
+    Here { why: str }
+}
 
 pub fn Fault.say(f: Fault) -> str {
     match f {
@@ -40,6 +46,7 @@ pub fn Fault.say(f: Fault) -> str {
         .SignIn => "Google asks you to sign in again."
         .Busy => "Gmail asked for a pause. Trying again soon."
         .Refused { why } => "Gmail said no: ${why}"
+        .Here { why } => why.clone()
     }
 }
 
@@ -68,7 +75,7 @@ pub fn list_page(token: str, query: str, page: str) -> Result<(Vec<(u64, u64)>, 
     if page.len > 0 { url.push("&pageToken="); push_escaped(mut url, page) }
     let r = Wire.call(Req { url, bearer: token.clone() })
     if check(r) is .Some(f) { return .Err(f) }
-    if !r.body.trim().starts_with("{") { return .Err(.Refused { why: "an answer BloodHuman cannot read" }) }
+    if !r.body.trim().starts_with("{") || !r.body.trim().ends_with("}") { return .Err(.Refused { why: "an answer BloodHuman cannot read" }) }
     let ids: Vec<(u64, u64)> = []
     let list = field(r.body, "threads")
     for at in items(list) { let t = list[at.a..at.b]; ids.push((read_id(word(t, "id")), number(t, "historyId"))) }
@@ -160,10 +167,10 @@ fn summary(c: str, rules: Rules, all_of_it: bool) -> Option<Thread> {
     let newest = all[mail[last?].a..mail[last?].b]
     t.ts = seconds(newest)
     t.snippet = unescape(word(newest, "snippet"))
-    t.subject = head(all[mail[first?].a..mail[first?].b], "subject")
+    t.subject = header_text(head(all[mail[first?].a..mail[first?].b], "subject"), false)
     let at = mail[other ?? last?]
     let shown = all[at.a..at.b]
-    let who = head(shown, if other is .Some(_) { "from" } else { "to" })
+    let who = header_text(head(shown, if other is .Some(_) { "from" } else { "to" }), true)
     t.name = name_of(who)
     t.email = address_of(who)
     let l = labels(shown)
@@ -173,7 +180,7 @@ fn summary(c: str, rules: Rules, all_of_it: bool) -> Option<Thread> {
     })
     if news { t.flags = t.flags | NEWS }
     if other_kind { t.flags = t.flags | ROBOT }
-    t.split = sort_mail(Facts { name: t.name.clone(), email: t.email.clone(), subject: t.subject.clone(), to: "${head(shown, "to")},${head(shown, "cc")}", labels: own, news, other: other_kind }, rules.splits)
+    t.split = sort_mail(Facts { name: t.name.clone(), email: t.email.clone(), subject: t.subject.clone(), to: "${header_text(head(shown, "to"), true)},${header_text(head(shown, "cc"), true)}", labels: own, news, other: other_kind }, rules.splits)
     .Some(t)
 }
 
@@ -190,26 +197,33 @@ pub fn open_thread(token: str, id: u64, solo: bool) -> Result<Vec<Letter>, Fault
         let m = all[at.a..at.b]
         let l = labels(m)
         if labeled(l, "DRAFT") { continue }
-        let from = head(m, "from")
-        let found = Found {}
-        collect(field(m, "payload"), mut found, 0)
-        let text = if found.plain.trim().len > 0 { plain_text(found.plain) } else { html_text(found.html) }
+        let from = header_text(head(m, "from"), true)
+        let fault: Option<Fault> = .None
+        let found = collect(token, word(m, "id"), field(m, "payload"), 0, mut fault)
+        // Half a mail would stay on screen as if it were all of it.
+        if fault is .Some(f) { return .Err(f) }
+        let text = found.words()
         let quote = quote_start(text)
         let html: str = ""
+        let files = found.files.clone()
         if found.html.len < 2_000_000 && has_layout(found.html) {
             html = clean_html(found.html)
             let room: u64 = 8_000_000
             for p in found.inside {
-                let used = html.contains("cid:${p.id}")
-                if used && p.file.size < room {
-                    if read_file(token, word(m, "id"), p.file) is .Some(data) { room -= std.num.min(data.len(), room); html = put_picture(html, p.id, p.kind, data); continue }
+                let places = picture_places(html, p.id).len()
+                if places > 0 && p.file.size < room && picture_cost(places, p.file.size) <= room {
+                    if read_file(token, word(m, "id"), p.file) is .Some(data) {
+                        let cost = picture_cost(places, data.len())
+                        if cost <= room { room -= cost; html = put_picture(html, p.id, p.kind, data); continue }
+                    }
                 }
-                if !used && p.file.size >= 20000 { found.files.push(p.file.clone()) }
+                // Not in the text after all. A small one that the text never asks for is only decoration.
+                if places > 0 || p.id.len == 0 || p.file.size >= 20000 { files.push(p.file.clone()) }
             }
-        } else { for p in found.inside { if p.file.size >= 20000 { found.files.push(p.file.clone()) } } }
+        } else { for p in found.inside { if p.id.len == 0 || p.file.size >= 20000 { files.push(p.file.clone()) } } }
         out.push(Letter {
-            from: name_of(from), email: address_of(from), reply_to: head(m, "reply-to"), to: head(m, "to"), cc: head(m, "cc"), ts: seconds(m), text, quote, html
-            files: found.files.clone(), leave: web_link(head(m, "list-unsubscribe")), id: word(m, "id"), message_id: head(m, "message-id"), refs: head(m, "references"), mine: labeled(l, "SENT")
+            from: name_of(from), email: address_of(from), reply_to: header_text(head(m, "reply-to"), true), to: header_text(head(m, "to"), true), cc: header_text(head(m, "cc"), true), ts: seconds(m), text, quote, remote: has_remote(html), html
+            files, leave: web_link(head(m, "list-unsubscribe")), id: word(m, "id"), message_id: head(m, "message-id"), refs: head(m, "references"), mine: labeled(l, "SENT")
         })
     }
     .Ok(out)
@@ -217,32 +231,85 @@ pub fn open_thread(token: str, id: u64, solo: bool) -> Result<Vec<Letter>, Fault
 
 /// A picture that belongs in the text, under the name the text calls it by.
 struct Inside { id: str, kind: str, file: File }
-struct Found { plain: str = "", html: str = "", files: Vec<File> = [], inside: Vec<Inside> = [] }
+/// What a part comes to. `html` is all of it as a page, and empty when it is only text. `text` is all of it
+/// as text, or empty when the page has to say.
+struct Found { text: str = "", html: str = "", files: Vec<File> = [], inside: Vec<Inside> = [] }
 
-/// Gather the readable text and the files of a part and everything in it.
-fn collect(p: str, mut out: Found, depth: u64) {
-    if depth > 20 { return }
-    let file = word(p, "filename")
-    if file.len > 0 {
-        // A picture inside the text of a mail is not a file someone sent, unless nothing in the text shows it.
-        let about = field(p, "body")
-        let sent = File { name: file, size: number(about, "size"), id: word(about, "attachmentId") }
-        let kind = word(p, "mimeType")
-        let name = part_head(p, "content-id").trim_matches("<").trim_matches(">").clone()
-        if kind.starts_with("image/") && (name.len > 0 || small(part_head(p, "content-disposition")).starts_with("inline")) { out.inside.push(Inside { id: name, kind, file: sent }) } else { out.files.push(sent) }
-        return
-    }
-    let kind = word(p, "mimeType")
-    if kind == "text/plain" || kind == "text/html" {
-        let raw: Option<Vec<u8>> = try std.enc.base64_decode_vec_with(std.bytes.of_str(word(field(p, "body"), "data")), .Url, .Lenient)
-        if raw is .Some(bytes) {
-            let text = std.text.from_utf8_lossy(bytes)
-            if kind == "text/plain" { out.plain.push(text) } else { out.html.push(text) }
-        }
-    }
+fn Found.words(f: Found) -> str { if f.text.trim().len > 0 { f.text.clone() } else { html_text(f.html) } }
+fn Found.page(f: Found) -> str { if f.html.len > 0 { f.html.clone() } else { "<div>${as_html(f.text)}</div>" } }
+fn Found.take(mut f: Found, o: Found) { for x in o.files { f.files.push(x.clone()) }; for x in o.inside { f.inside.push(x.clone()) } }
+
+/// Everything in a part, by what its kind means: one of the alternatives, the page with its pictures, or
+/// one thing after the other.
+fn collect(token: str, mail: str, p: str, depth: u64, mut fault: Option<Fault>) -> Found needs { Wire } {
+    let out = Found {}
+    if depth > 20 || fault is .Some(_) { return out }
+    let kind = small(word(p, "mimeType"))
     let parts = field(p, "parts")
-    for at in items(parts) { collect(parts[at.a..at.b], mut out, depth + 1) }
+    let all = items(parts)
+    let file = file_of(p)
+    let empty = file.id.len == 0 && file.data.len == 0
+    if kind.starts_with("multipart/") || all.len() > 0 && empty {
+        let choice = kind == "multipart/alternative"
+        let root: u64 = 0
+        let start = param(part_head(p, "content-type"), "start").trim_matches("<").trim_matches(">").clone()
+        if start.len > 0 { for i in 0..all.len() { if part_head(parts[all[i].a..all[i].b], "content-id").trim_matches("<").trim_matches(">") == start { root = i } } }
+        for i in 0..all.len() {
+            let q = parts[all[i].a..all[i].b]
+            let sort = small(word(q, "mimeType"))
+            // Another form of the same words that is not shown here, such as an invitation.
+            if choice && !sort.starts_with("multipart/") && !(sort is "text/plain" | "text/html") && word(q, "filename").len == 0 { continue }
+            // What the page is made of, not more of the mail. Some mail has its page next to its text here.
+            if kind == "multipart/related" && i != root && sort.starts_with("text/") && !(sort == "text/html" && out.html.len == 0) { out.files.push(file_of(q)); continue }
+            let o = collect(token, mail, q, depth + 1, mut fault)
+            out.take(o)
+            let blank = o.text.trim().len == 0 && o.html.trim().len == 0
+            if blank { continue }
+            if choice || kind == "multipart/related" && sort == "text/html" && i != root {
+                // The last page is the best one, and the last plain text goes with it.
+                if o.html.len > 0 { out.html = o.html.clone(); if out.text.len == 0 { out.text = o.text.clone() } } else { out.text = o.text.clone() }
+            } else if out.text.len == 0 && out.html.len == 0 { out.text = o.text.clone(); out.html = o.html.clone() }
+            else {
+                let page: str = if out.html.len > 0 || o.html.len > 0 { "${out.page()}${o.page()}" } else { "" }
+                out.text = "${out.words()}\n\n${o.words()}"
+                out.html = page
+            }
+        }
+        return out
+    }
+    let place = small(part_head(p, "content-disposition"))
+    if kind is "text/plain" | "text/html" && word(p, "filename").len == 0 && !place.starts_with("attachment") {
+        match get_file(token, mail, file) {
+            .Ok(bytes) => {
+                let t = decode_text(bytes, param(part_head(p, "content-type"), "charset"))
+                if kind == "text/plain" { out.text = plain_text(t) } else if t.trim().len > 0 { out.html = t }
+            }
+            .Err(.Refused { .. }) => out.text = "(A part of this mail could not be loaded.)"
+            .Err(f) => fault = .Some(f)
+        }
+        return out
+    }
+    if empty && file.size == 0 && word(p, "filename").len == 0 { return out }
+    // A picture inside the text of a mail is not a file someone sent, unless nothing in the text shows it.
+    let id = part_head(p, "content-id").trim_matches("<").trim_matches(">").clone()
+    if kind.starts_with("image/") && (id.len > 0 || place.starts_with("inline")) { out.inside.push(Inside { id, kind, file }) } else { out.files.push(file) }
+    out
 }
+
+fn file_of(p: str) -> File {
+    let about = field(p, "body")
+    let name = header_text(word(p, "filename"), false)
+    if name.len == 0 {
+        let kind = word(p, "mimeType")
+        let at = if seek(kind, "/") is .Some(i) { i + 1 } else { kind.len }
+        name = if kind.len > at && kind.len <= at + 4 { "file.${kind[at..kind.len]}" } else { "file" }
+    }
+    let id = word(about, "attachmentId")
+    File { name, size: number(about, "size"), data: if id.len == 0 { word(about, "data") } else { "" }, id }
+}
+
+/// A setting after the kind in a header such as `text/html; charset=utf-8`.
+fn param(t: str, name: str) -> str { attribute("<a ${t.replace(";", " ")}>", name) ?? "" }
 
 /// The header `name` of a part.
 fn part_head(p: str, name: str) -> str {
@@ -278,11 +345,16 @@ pub fn read_signature(token: str) -> Result<str, Fault> needs { Wire } {
 }
 
 /// The bytes of a file someone sent.
-pub fn read_file(token: str, mail: str, file: File) -> Option<Vec<u8>> needs { Wire } {
+pub fn read_file(token: str, mail: str, file: File) -> Option<Vec<u8>> needs { Wire } { if get_file(token, mail, file) is .Ok(data) { .Some(data) } else { .None } }
+fn get_file(token: str, mail: str, file: File) -> Result<Vec<u8>, Fault> needs { Wire } {
+    if file.id.len == 0 { return .Ok(from_base64(file.data)) }
     let r = Wire.call(Req { url: "${API}/messages/${mail}/attachments/${file.id}", bearer: token.clone() })
-    if check(r) is .Some(_) { return .None }
-    let raw: Option<Vec<u8>> = try std.enc.base64_decode_vec_with(std.bytes.of_str(word(r.body, "data")), .Url, .Lenient)
-    raw
+    if check(r) is .Some(f) { return .Err(f) }
+    .Ok(from_base64(word(r.body, "data")))
+}
+fn from_base64(t: str) -> Vec<u8> {
+    let raw: Option<Vec<u8>> = try std.enc.base64_decode_vec_with(std.bytes.of_str(t), .Url, .Lenient)
+    raw ?? []
 }
 
 pub fn change(token: str, op: Op) -> Option<Fault> needs { Wire } {
@@ -297,8 +369,10 @@ pub fn send(token: str, m: Outgoing, files: Vec<(str, Vec<u8>)>, spool: str) -> 
     let thread = if m.thread == 0 { "" } else { "\"threadId\":\"${hex_id(m.thread)}\"" }
     let body = "--=_send\r\nContent-Type: application/json\r\n\r\n{${thread}}\r\n--=_send\r\nContent-Type: message/rfc822\r\n\r\n${m.build(files)}\r\n--=_send--\r\n"
     let large = body.len > 1_000_000
-    check(Wire.call(Req {
+    let r = Wire.call(Req {
         method: "POST", url: "https://gmail.googleapis.com/upload/gmail/v1/users/me/messages/send?uploadType=multipart", bearer: token.clone()
         kind: "multipart/related; boundary=\"=_send\"", body, spool: if large { spool.clone() } else { "" }
-    }))
+    })
+    if r.status == NO_ROOM { return .Some(.Here { why: "This Mac could not store the mail to send it." }) }
+    check(r)
 }

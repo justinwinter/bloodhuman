@@ -6,7 +6,8 @@ pub enum Job {
     /// Compare the inbox with these history numbers and fetch what differs.
     Refresh { known: Vec<(u64, u64)> }
     Change { op: Op }
-    Open { id: u64, solo: bool = false }
+    /// `hist` is the history number the list shows for it.
+    Open { id: u64, solo: bool = false, hist: u64 = 0 }
     /// `page` is empty for the first fifty.
     Find { query: str, page: str }
     Send { mail: Outgoing }
@@ -19,7 +20,7 @@ pub enum Job {
     Signature
     /// The week of events that starts on day `from`.
     Week { from: i64 }
-    Add { event: Event, zone: str }
+    Add { event: Event }
     Remove { calendar: str, id: str }
 }
 
@@ -27,13 +28,15 @@ pub enum News {
     Hello { email: str }
     /// `client` when the Google client file is missing.
     NeedSignIn { client: bool, why: str }
+    /// A sign-in came to nothing. The one that was there still stands.
+    NotSignedIn { why: str }
     /// Everything in the inbox now. `whole` is false when Gmail has more than was listed.
     Inbox { ids: Vec<u64>, whole: bool }
     Fresh { threads: Vec<Thread> }
     /// So many threads are still to come.
     Left { n: u64 }
     Synced
-    Opened { id: u64, letters: Vec<Letter> }
+    Opened { id: u64, letters: Vec<Letter>, hist: u64 = 0 }
     OpenFailed { id: u64, why: str }
     /// Gmail asked for a pause.
     OpenBusy { id: u64 }
@@ -45,8 +48,8 @@ pub enum News {
     Labels { names: Vec<str> }
     Signature { html: str }
     Saved { path: str }
-    Events { from: i64, events: Vec<Event>, calendars: Vec<str>, zone: str }
-    EventDone { why: str }
+    Events { from: i64, events: Vec<Event>, calendars: Vec<str> }
+    EventDone { why: str, done: str }
     /// `unsure` when the answer was lost, so the mail may have gone out.
     NotSent { mail: Outgoing, why: str, unsure: bool }
     Trouble { why: str }
@@ -70,6 +73,8 @@ pub fn keep_inbox(move s: Session, jobs: std.sync.Channel<Job>, news: std.sync.C
     let rules = Rules { splits: splits.clone() }
     let greeted = false
     let ops: Vec<Op> = []
+    // The last change that was settled.
+    let done: u64 = 0
     let known: Option<Vec<(u64, u64)>> = .None
     let wanted: Vec<u64> = []
     let fetching = false
@@ -84,7 +89,7 @@ pub fn keep_inbox(move s: Session, jobs: std.sync.Channel<Job>, news: std.sync.C
             pause = 0
             let next = jobs.recv_timeout(wait)
             match move next {
-                .Ok(j) => take_job(j.clone(), mut rules, mut ops, mut known, mut s, mut greeted, news, dir)
+                .Ok(j) => take_job(j.clone(), mut rules, mut ops, done, mut known, mut s, mut greeted, news, dir)
                 .Err(.Timeout) => {}
                 .Err(_) => return
             }
@@ -92,7 +97,7 @@ pub fn keep_inbox(move s: Session, jobs: std.sync.Channel<Job>, news: std.sync.C
         while true {
             let next = jobs.try_recv()
             match move next {
-                .Ok(j) => take_job(j.clone(), mut rules, mut ops, mut known, mut s, mut greeted, news, dir)
+                .Ok(j) => take_job(j.clone(), mut rules, mut ops, done, mut known, mut s, mut greeted, news, dir)
                 .Err(.Closed) => return
                 .Err(_) => break
             }
@@ -111,13 +116,18 @@ pub fn keep_inbox(move s: Session, jobs: std.sync.Channel<Job>, news: std.sync.C
             }
         }
         if !greeted {
-            if whoami(token) is .Ok(email) { greeted = true; tell(news, .Hello { email }) }
+            match claim(token, dir) {
+                .Ok(email) => { greeted = true; keep_owner(dir, email); tell(news, .Hello { email }) }
+                // The Keychain holds someone else's sign-in: nothing here may go out with it.
+                .Err(.Here { why }) => { s = Session {}; ops.clear(); known = .None; fetching = false; tell(news, .NeedSignIn { client: false, why }); continue }
+                .Err(_) => {}
+            }
         }
         if ops.len() > 0 {
             let op = ops[0]
             match change(token, op) {
-                .None => { let _ = try ops.remove(0); tell(news, .Settled { op }) }
-                .Some(.Refused { why }) => { let _ = try ops.remove(0); tell(news, .Reverted { op, why }) }
+                .None => { let _ = try ops.remove(0); done = op.n; tell(news, .Settled { op }) }
+                .Some(.Refused { why }) => { let _ = try ops.remove(0); done = op.n; tell(news, .Reverted { op, why }) }
                 .Some(f) => { if f is .SignIn { s.access = "" }; tell(news, .Trouble { why: f.say() }); pause = 5_000_000_000 }
             }
             continue
@@ -166,10 +176,11 @@ pub fn keep_inbox(move s: Session, jobs: std.sync.Channel<Job>, news: std.sync.C
     }
 }
 
-fn take_job(move j: Job, mut rules: Rules, mut ops: Vec<Op>, mut known: Option<Vec<(u64, u64)>>, mut s: Session, mut greeted: bool, news: std.sync.Channel<News>, dir: str)
+fn take_job(move j: Job, mut rules: Rules, mut ops: Vec<Op>, done: u64, mut known: Option<Vec<(u64, u64)>>, mut s: Session, mut greeted: bool, news: std.sync.Channel<News>, dir: str)
     needs { Wire, Bell, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random } {
     match move j {
-        .Change { op } => ops.push(op)
+        // After a sign-in the app hands over everything Gmail has not confirmed. Some of it is here already.
+        .Change { op } => if op.n > done && !ops.contains(op) { ops.push(op) }
         .Splits { splits } => { rules.splits = move splits; rules.names.clear() }
         .Refresh { known: k } => {
             if s.refresh.len == 0 { revive(mut s, dir) }
@@ -178,8 +189,8 @@ fn take_job(move j: Job, mut rules: Rules, mut ops: Vec<Op>, mut known: Option<V
         .SignIn => {
             let .Some(client) = read_client(dir) else { tell(news, .NeedSignIn { client: true, why: "" }); return }
             match sign_in(client, dir) {
-                .Ok(new) => { s = move new; greeted = false; known = .Some([]) }
-                .Err(f) => tell(news, .NeedSignIn { client: false, why: if f is .SignIn { "Sign-in was not finished." } else { f.say() } })
+                .Ok(new) => { s = move new; greeted = true; known = .Some([]); tell(news, .Hello { email: s.me.clone() }) }
+                .Err(f) => tell(news, .NotSignedIn { why: if f is .SignIn { "Sign-in was not finished." } else { f.say() } })
             }
         }
         _ => {}
@@ -213,9 +224,10 @@ fn list_inbox(token: str) -> Result<(Vec<(u64, u64)>, bool), Fault> needs { Wire
 
 /// The worker for what the person is waiting on: opening, searching and sending.
 pub fn answer_person(move s: Session, jobs: std.sync.Channel<Job>, news: std.sync.Channel<News>, dir: str, splits: Vec<Split>)
-    needs { Wire, Bell, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    needs { Wire, Bell, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random } {
     let rules = Rules { splits: splits.clone() }
     let todo: Vec<Job> = []
+    sweep(dir)
     while true {
         // Take in all there is to do: what the person asked for goes before threads fetched ahead.
         if todo.len() == 0 { todo.push(jobs.recv() catch { _ => return }) }
@@ -233,10 +245,10 @@ pub fn answer_person(move s: Session, jobs: std.sync.Channel<Job>, news: std.syn
         let got = s.token()
         let signed_out = false
         let answer: News = match move job {
-            .Open { id, solo } => match got {
+            .Open { id, solo, hist } => match got {
                 .Err(f) => .OpenFailed { id, why: say(f, mut signed_out) }
                 .Ok(token) => match open_thread(token, id, solo) {
-                    .Ok(letters) => .Opened { id, letters }
+                    .Ok(letters) => .Opened { id, letters, hist }
                     .Err(f) => if f is .Busy { .OpenBusy { id } } else { .OpenFailed { id, why: say(f, mut signed_out) } }
                 }
             }
@@ -252,7 +264,7 @@ pub fn answer_person(move s: Session, jobs: std.sync.Channel<Job>, news: std.syn
                 .Err(f) => .NotSent { mail, why: if f is .Offline { "You are offline, so the mail was not sent. It is back in your draft." } else { say(f, mut signed_out) }, unsure: false }
                 .Ok(token) => match gather(token, mail) {
                     .Err(why) => .NotSent { mail, why, unsure: false }
-                    .Ok(files) => match send(token, mail, files, "${dir}/sending") {
+                    .Ok(files) => match send(token, mail, files, spool_name(dir)) {
                         .None => .Sent
                         // Never retried here: a lost answer may mean the mail went out.
                         .Some(.Offline | .Busy) => .NotSent { mail, why: "Gmail did not confirm that the mail was sent. Look in Sent before you try again.", unsure: true }
@@ -269,10 +281,10 @@ pub fn answer_person(move s: Session, jobs: std.sync.Channel<Job>, news: std.syn
             .Signature => match got { .Err(_) => continue, .Ok(token) => match read_signature(token) { .Ok(html) => .Signature { html }, .Err(_) => continue } }
             .Week { from } => match got {
                 .Err(f) => .Trouble { why: say(f, mut signed_out) }
-                .Ok(token) => match read_week(token, from) { .Err(f) => .Trouble { why: if f is .Refused { .. } { "The calendar needs the Google Calendar API turned on, and a new sign-in: ⌘K, Sign in" } else { "Calendar: ${say(f, mut signed_out)}" } }, .Ok(w) => { let (events, calendars, zone) = w; .Events { from, events, calendars, zone } } }
+                .Ok(token) => match read_week(token, from) { .Err(f) => .Trouble { why: if f is .Refused { .. } { "The calendar needs the Google Calendar API turned on, and a new sign-in: ⌘K, Sign in" } else { "Calendar: ${say(f, mut signed_out)}" } }, .Ok(w) => { let (events, calendars) = w; .Events { from, events, calendars } } }
             }
-            .Add { event, zone } => match got { .Err(f) => .EventDone { why: say(f, mut signed_out) }, .Ok(token) => .EventDone { why: if add_event(token, event, zone) is .Some(f) { "The event was not saved. ${say(f, mut signed_out)}" } else { "" } } }
-            .Remove { calendar, id } => match got { .Err(f) => .EventDone { why: say(f, mut signed_out) }, .Ok(token) => .EventDone { why: if remove_event(token, calendar, id) is .Some(f) { "The event was not deleted. ${say(f, mut signed_out)}" } else { "" } } }
+            .Add { event } => match got { .Err(f) => .EventDone { why: "The event was not saved. ${say(f, mut signed_out)}", done: "" }, .Ok(token) => .EventDone { why: if add_event(token, event) is .Some(f) { "The event was not saved. ${say(f, mut signed_out)}" } else { "" }, done: "Event created" } }
+            .Remove { calendar, id } => match got { .Err(f) => .EventDone { why: "The event was not deleted. ${say(f, mut signed_out)}", done: "" }, .Ok(token) => .EventDone { why: if remove_event(token, calendar, id) is .Some(f) { "The event was not deleted. ${say(f, mut signed_out)}" } else { "" }, done: "Event deleted" } }
             _ => continue
         }
         // Read the Keychain again next time.
@@ -297,6 +309,9 @@ fn find_mail(token: str, query: str, page: str, mut rules: Rules) -> Result<(Vec
         }
     }
 }
+
+/// A name no other mail on its way has, in this copy of BloodHuman or another.
+fn spool_name(dir: str) -> str needs { std.sys.Process, std.sys.Random } { "${dir}/sending-${std.sys.Process.pid()}-${secret_word(12) ?? "x"}" }
 
 /// Every file that goes with `m`, or why one cannot.
 fn gather(token: str, m: Outgoing) -> Result<Vec<(str, Vec<u8>)>, str> needs { Wire, std.sys.Fs } {

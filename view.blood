@@ -64,7 +64,7 @@ fn strip(mut out: Vec<Scene>, s: State) {
     let n = s.store.unread()
     let place: str = match s.screen {
         .Week => s.span()
-        .Compose if !s.answering() => "New Message"
+        .Compose if !s.answering() => s.draft_name("New Message")
         _ => if s.searching() { "Search" } else { let k = s.split.to_u64(); if n[k] > 0 { "${s.split_name(s.split)} (${n[k]})" } else { s.split_name(s.split) } }
     }
     // Old mail stays on screen when Google ends the sign-in, so say that it has.
@@ -99,7 +99,7 @@ fn header(mut out: Vec<Scene>, s: State) {
         let x = col.x - RAIL
         let stop = x + col.w
         c.button(s, .Back, std.num.min(55.0, x - 24.0), y, .Do(.Back))
-        if s.screen == .Compose && !s.answering() { c.text(x, y, col.w, "New Message", plain(INK, 24u8)) } else {
+        if s.screen == .Compose && !s.answering() { c.text(x, y, col.w, s.draft_name("New Message"), plain(INK, 24u8)) } else {
             let lines = s.headline()
             for i in 0..lines.len() { c.text(x, y + i.to_f32() * 32.0, col.w - 160.0, lines[i], plain(INK, 24u8)) }
             let tools: [(Icon, Act); 5] = [(Icon.Down, Act.Down), (Icon.Up, Act.Up), (Icon.Bolt, Act.Palette), (Icon.Clock, Act.Snooze), (Icon.Check, Act.Done)]
@@ -230,7 +230,7 @@ fn empty(mut out: Vec<Scene>, s: State) {
 const TOOLS: [(Icon, Act); 3] = [(Icon.Forward, Act.Forward), (Icon.ReplyAll, Act.ReplyAll), (Icon.Reply, Act.Reply)]
 
 /// A stretch of the page an open thread or a new mail makes.
-@derive(Copy, Eq) pub enum Part { Folded(u64), Card, Head(u64), Body(u64), More(u64), Files(u64), Rule, Whom, To, Cc, Bcc, Subject, Write, Sign, Tail, Foot }
+@derive(Copy, Eq) pub enum Part { Folded(u64), Card, Head(u64), Pictures(u64), Body(u64), More(u64), Files(u64), Rule, Whom, To, Cc, Bcc, Subject, Write, Sign, Tail, Foot }
 @derive(Copy) pub struct Block { part: Part, y: f32, h: f32 }
 /// The number `State.tall` keeps the height of the draft under.
 pub const WRITE: u64 = 9999
@@ -263,6 +263,7 @@ pub fn State.page(s: State) -> (Vec<Block>, f32) {
         out.push(Block { part: .Card, y, h: 0.0 })
         out.push(Block { part: .Head(i), y: y + 3.0, h: 48.0 })
         y += 58.0
+        if l.remote && !s.loads(l) { out.push(Block { part: .Pictures(i), y, h: 34.0 }); y += 34.0 }
         let h = s.height(i)
         out.push(Block { part: .Body(i), y, h })
         y += h
@@ -373,6 +374,11 @@ fn thread(mut out: Vec<Scene>, s: State) {
                 for k in 0..3 { c.button(s, TOOLS[k].0, ex - k.to_f32() * 37.0, 21.0, .Answer(i * 3 + k)) }
             }
             .Body(_) | .Write => continue
+            .Pictures(i) => {
+                let l = semi(LINKED, 14u8)
+                c.text(x, 12.0, w, "Load pictures", l)
+                c.hit(area(0.0, 0.0, x + measure("Load pictures", l) + 10.0, 24.0), .Pictures(i))
+            }
             .More(_) | .Tail => {
                 c.at.w = 60.0
                 let tap: Tap = .Do(.Quotes)
@@ -385,7 +391,7 @@ fn thread(mut out: Vec<Scene>, s: State) {
                 for k in 0..files.len() {
                     let ext = extension(files[k])
                     let (fx, fy, wide) = (x + places[k].x, places[k].y, places[k].w)
-                    let tap: Tap = if i == WRITE { .Drop(k) } else { .File(i * 100 + k) }
+                    let tap: Tap = if i == WRITE { .Drop(k) } else { .File(i, k) }
                     c.box(area(fx, fy + 1.0, wide, 40.0), 5.0, if s.hover == .Some(tap) { 0xE6E5DFu32 } else { 0xF1F0EBu32 })
                     let badge = measure(ext, semi(INK, 12u8)) + 14.0
                     c.box(area(fx + 8.0, fy + 8.0, badge, 26.0), 3.0, CARD)
@@ -396,7 +402,7 @@ fn thread(mut out: Vec<Scene>, s: State) {
             }
             .Rule => c.box(area(x, 0.0, w, 1.0), 0.0, 0xE8E8E8u32)
             .Whom => {
-                c.runs(x, 27.0, w - 60.0, [run("Draft", semi(LEAF, 15u8)), run(" to ${short_names(s.draft.to, s.draft.cc, "")}", semi(0x303030u32, 15u8))])
+                c.runs(x, 27.0, w - 60.0, [run(s.draft_name("Draft"), semi(LEAF, 15u8)), run(" to ${short_names(s.draft.to, s.draft.cc, "")}", semi(0x303030u32, 15u8))])
                 c.hit(area(0.0, 0.0, w, b.h), .Do(.Whom))
             }
             .To => { c.text(x, mid, 60.0, "To", semi(INK, 14u8)); if !s.draft.wide { c.button(s, .Down, stop - 10.0, mid, .Do(.Whom)) } }
@@ -434,6 +440,8 @@ fn State.sign_lines(s: State) -> Vec<str> {
 }
 fn State.letter(s: State, i: u64) -> view Letter { let o = s.letters() ?? 0; s.opened[o].letters[i] }
 fn names_of(files: Vec<File>) -> Vec<str> { let out: Vec<str> = []; for f in files { out.push(f.name.clone()) }; out }
+/// What a draft is called. One that Gmail never answered for says so for as long as it is there.
+fn State.draft_name(s: State, name: str) -> str { if s.draft.unsure { "Maybe sent already" } else { name.clone() } }
 fn Draft.along(d: Draft) -> Vec<str> { let out: Vec<str> = []; for f in d.files { out.push(base_name(f)) }; for c in d.carry { out.push(c.file.name.clone()) }; out }
 /// Where each file's label goes, in rows no wider than `w`, and how high they are together.
 fn chips(names: Vec<str>, w: f32) -> (Vec<Area>, f32) {
@@ -694,7 +702,7 @@ fn about(t: Tap) -> (str, str) {
         .Tab(n) => (if n == IMPORTANT { "What no other tab takes" } else { "Next tab" }, "tab")
         .Answer(n) => about(.Do(TOOLS[n % 3].1))
         .Drop(_) => ("Remove", "")
-        .File(_) => ("Open", "")
+        .File(_, _) => ("Open", "")
         .Do(a) => {
             match a { .Menu => return ("Menu", ""), .Mail => return ("Mail", "1"), .Week => return ("Calendar", "2"), .Down => return ("Next", "J"), .Up => return ("Previous", "K"), .Back => return ("Back", "Esc"), .Palette => return ("Command", "⌘ K"), _ => {} }
             for o in ORDERS { if o.0 == a { return (o.1.clone(), o.2.clone()) } }
@@ -751,19 +759,22 @@ fn one_of(c: u8, set: [u8]) -> bool {
 
 /// `t` with its web addresses set apart, so they can be clicked.
 fn push_links(mut out: Vec<Run>, t: str, body: Look) {
+    let at: u64 = 0
     // First the links that came with words of their own.
-    if seek(t, "\u{2}") is .Some(a) {
-        let before: str = t[0..a].clone()
-        push_links(mut out, before, body)
+    while seek(t[at..t.len], "\u{2}") is .Some(rel) {
+        let a = at + rel
+        push_bare(mut out, t[at..a], body)
         let z = if seek(t[a..t.len], "\u{4}") is .Some(e) { a + e } else { t.len }
         if seek(t[a..z], "\u{3}") is .Some(m) {
             let words = t[a + m + 1..z]
             if words.trim().len > 0 { out.push(Run { text: words.clone(), look: Look { color: LINKED, size: body.size, link: true }, to: t[a + 1..a + m].clone() }) }
         }
-        let after: str = t[std.num.min(z + 1, t.len)..t.len].clone()
-        push_links(mut out, after, body)
-        return
+        at = std.num.min(z + 1, t.len)
     }
+    push_bare(mut out, t[at..t.len], body)
+}
+/// The same for text with nothing but addresses in it.
+fn push_bare(mut out: Vec<Run>, t: str, body: Look) {
     let from: u64 = 0
     let next: u64 = 0
     let b = std.bytes.of_str(t)

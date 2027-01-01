@@ -1,0 +1,48 @@
+namespace bloodhuman
+
+test "a large mail waits in a file of its own, which is gone afterwards" {
+    provide { std.sys.Host, Wire.Curl } {
+        let d = std.r#test.TempDir.with_prefix("spool")?
+        let dir = std.r#test.TempDir.path(d)
+        let (a, b) = (spool_name(dir), spool_name(dir))
+        assert a != b
+        // No request leaves: curl refuses anything but https.
+        assert Wire.call(Req { method: "POST", url: "http://127.0.0.1:1/", body: "mine", spool: a.clone() }).status == 0
+        assert !(std.sys.Fs.exists(a) ?? true)
+        // A file that is there belongs to another mail. It is neither overwritten nor removed, and nothing is sent.
+        let _ = try std.sys.Fs.write(b, std.bytes.of_str("other"))
+        assert Wire.call(Req { method: "POST", url: "http://127.0.0.1:1/", body: "mine", spool: b.clone() }).status == NO_ROOM
+        assert (std.sys.Fs.read_text(b) ?? "") == "other"
+        // What a crash left behind goes at the next start, and nothing else does.
+        let _ = try std.sys.Fs.write("${dir}/mail", std.bytes.of_str("m"))
+        sweep(dir)
+        assert !(std.sys.Fs.exists(b) ?? true) && (std.sys.Fs.exists("${dir}/mail") ?? false)
+        std.r#test.TempDir.close(move d)?
+    }
+}
+
+test "only one copy of the app opens the same mail" {
+    provide { std.sys.Host } {
+        let d = std.r#test.TempDir.with_prefix("lock")?
+        let dir = std.r#test.TempDir.path(d)
+        assert only_copy(dir) && !only_copy(dir)
+        std.r#test.TempDir.close(move d)?
+    }
+}
+
+test "an answer that broke off is no answer" {
+    let half = "{\"threads\":[{\"id\":\"1a\",\"historyId\":\"77\"}"
+    assert answer(std.sys.Output { status: .Code(18u8), stdout: half, stderr: "200" }).status == 0
+    let whole = answer(std.sys.Output { status: .Code(0u8), stdout: "{}", stderr: "200" })
+    assert whole.status == 200 && whole.body == "{}"
+}
+
+layer Wire.Half: Wire { fn call(req: Req) -> Resp { Resp { status: if req.spool.len > 0 { NO_ROOM } else { 200 }, body: "{\"threads\":[{\"id\":\"1a\",\"historyId\":\"77\"}," } } }
+
+test "half a list does not empty the inbox, and a mail that never left is not in doubt" {
+    provide { Wire.Half } {
+        assert list_page("t", "", "") is .Err(_)
+        let big = std.text.repeat("x", 1_100_000)
+        assert send("t", Outgoing { to: "a@b.co", body: big }, [], "/s") is .Some(.Here { .. })
+    }
+}

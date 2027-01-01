@@ -26,6 +26,7 @@ pub fn main() -> u8 {
         s.set_shifts()
         if demo { s.fill_demo(200); s.fill_week(); s.linked = true; s.prefetch() } else {
             let dir = home()
+            if !only_copy(dir) { let _ = try std.sys.Stdio.write_out("BloodHuman is already open.\n"); return 1u8 }
             s.open_cache(dir)
             o.pair = o.open_cache("${dir}/2")
             s.pair = o.pair
@@ -106,6 +107,8 @@ fn State.open_cache(mut s: State, dir: str) -> bool needs { std.sys.Fs } {
     let found = raw is .Some(_)
     if raw is .Some(data) {
         if Store.load(data) is .Some(got) { let (store, pending) = move got; s.store = move store; s.pending = move pending }
+        for i in 0..s.pending.len() { s.pending[i].n = i + 1 }
+        s.changes = s.pending.len()
     }
     s.relist(0)
     found
@@ -118,9 +121,10 @@ fn State.open_prefs(mut s: State, dir: str) needs { std.sys.Fs } {
 fn State.save_prefs(mut s: State, dir: str) needs { std.sys.Fs } {
     let _ = try std.sys.Fs.create_dir_mode(dir, 0o700u32)
     let t = s.prefs.text()
-    write_own("${dir}/settings", std.bytes.of_str(t))
-    s.new_prefs = false
+    if write_own("${dir}/settings", std.bytes.of_str(t)) { s.new_prefs = false }
 }
+
+const UNSAVED: str = "Your last changes could not be saved on this Mac. BloodHuman keeps trying."
 
 /// Only the owner may read the cache: it holds mail. The folder may be older than BloodHuman and open to
 /// others, so the file is closed to them too. It is written whole and then put in place.
@@ -128,20 +132,46 @@ fn State.save_cache(mut s: State, dir: str) needs { std.sys.Fs } {
     let _ = try std.sys.Fs.create_dir_mode(dir, 0o700u32)
     let ops = s.pending.clone()
     let data = s.store.save(ops)
-    write_own("${dir}/mail", data)
-    s.save = false
+    if write_own("${dir}/mail", data) { s.save = false; if s.trouble == UNSAVED { s.trouble = "" } }
 }
 
-/// Write a file whole, for the owner only, and then put it in place.
-fn write_own(path: str, data: [u8]) needs { std.sys.Fs } {
-    let _ = try {
+/// Say that something could not be saved. Closing waits for a second yes, since it would be lost.
+pub fn State.not_saved(mut s: State, mut o: State) {
+    if !s.quit { s.trouble = UNSAVED; return }
+    if s.now < s.lossy { return }
+    s.lossy = s.now + 6u32
+    s.stay()
+    o.stay()
+    s.say("Your last changes could not be saved on this Mac. Press Cmd Q again to close and lose them.")
+}
+
+/// Write a file whole, for the owner only, and then put it in place. False when the disk did not take it.
+fn write_own(path: str, data: [u8]) -> bool needs { std.sys.Fs } {
+    let done = try {
         let f = std.sys.Fs.open_mode_os(std.path.OsPath.from_str("${path}.new"), .ReadWriteCreateTrunc, 0o600u32)?
         defer std.sys.Fs.close_quiet(move f)
         std.sys.Fs.write_all(f, data)?
         std.sys.Fs.sync(f, .Stable)?
         std.sys.Fs.rename("${path}.new", path)?
     }
+    if done is .Err(_) { let _ = try std.sys.Fs.remove("${path}.new") }
+    done is .Ok(_)
 }
+
+/// Whether this is the only copy of BloodHuman on the mail in `dir`. The lock goes when the program ends.
+fn only_copy(dir: str) -> bool needs { std.sys.Fs } {
+    let _ = try std.sys.Fs.create_dir_mode(dir, 0o700u32)
+    let file: Option<std.os.Fd> = try std.sys.Fs.open_mode_os(std.path.OsPath.from_str("${dir}/lock"), .ReadWriteCreate, 0o600u32)
+    let .Some(f) = move file else { return true }
+    let got = try { std.sys.Fs.lock(f, .ExclusiveNonBlocking)? }
+    if got is .Err(e) { let taken = e.kind is .WouldBlock; std.sys.Fs.close_quiet(move f); return !taken }
+    let _ = std.os.into_raw(move f)
+    true
+}
+
+/// Remove mail that was waiting to be sent when BloodHuman was cut off. Only the one copy may do this. The
+/// Mac's own `find` keeps the code for listing folders out of the app.
+fn sweep(dir: str) needs { std.sys.Process } { let _ = run_tool("/usr/bin/find", [dir.clone(), "-maxdepth", "1", "-name", "sending*", "-type", "f", "-delete"], "") }
 
 /// Run until the window closes, with two workers beside it for each account.
 fn live(mut d: Desk, mut s: State, mut o: State, demo: bool, keys: str) -> u8
@@ -206,10 +236,8 @@ fn turns(mut d: Desk, mut s: State, mut o: State, demo: bool, keys: str, inbox: 
         let lively = s.toast.len > 0 || s.outbox is .Some(_) || o.outbox is .Some(_) || s.hint is .Some(_)
         let (was, resting) = (s.hover, s.hover is .Some(_) && !s.tip && s.panel is .None | .Menu)
         if at < keys.len {
-            let cmd = keys[at..keys.len].starts_with("^")
-            if cmd { at += 1 }
-            let end = char_end(std.bytes.of_str(keys), at)
-            d.type_key(keys[at..end], cmd)
+            let (from, end) = next_key(keys, at)
+            if end > from { d.type_key(keys[from..end], from > at) }
             at = end
             let _ = d.turn(mut s, 0.05)
             changed = d.turn(mut s, 0.1) || true
@@ -240,24 +268,32 @@ fn turns(mut d: Desk, mut s: State, mut o: State, demo: bool, keys: str, inbox: 
         if demo && (s.person_jobs.len() > 0 || s.inbox_jobs.len() > 0) { s.answer_demo(); changed = true }
         if demo { o.answer_demo() }
         if s.second { s.hand_out(inbox2, person2); o.hand_out(inbox, person) } else { s.hand_out(inbox, person); o.hand_out(inbox2, person2) }
-        if s.then is .Some(a) && s.letters() is .Some(_) { on(mut s, .Do(a)); changed = true }
+        if s.go_on() { changed = true }
         if s.pick_files { s.pick_files = false; d.choose(mut s); changed = true }
         if s.visit.len > 0 { let _ = run_tool("/usr/bin/open", if harmless(s.visit) { [s.visit.clone()] } else { ["-R", s.visit.clone()] }, ""); s.visit = "" }
-        // Another account's mail may still be on its way when this one is ready to close.
-        if s.quit && o.pair && !s.mate_quits(mut o) { changed = true } else if o.quit { s.quit = true }
-        if !demo {
+        let closing = s.quit || o.quit
+        if o.pair { s.close_both(mut o) }
+        if !demo && (s.save || o.save || s.new_prefs || o.new_prefs) && (s.quit || s.now > saved + 5u32) {
             if s.new_prefs { s.save_prefs(s.dir(dir)) }
             if o.new_prefs { o.save_prefs(o.dir(dir)) }
-        }
-        if !demo && (s.save || o.save) && (s.quit || s.now > saved + 5u32) {
             if s.save { s.save_cache(s.dir(dir)) }
             if o.save { o.save_cache(o.dir(dir)) }
+            if s.save || o.save || s.new_prefs || o.new_prefs { s.not_saved(mut o); changed = true }
             saved = s.now
         }
+        // The window may have been closed by hand, and there is still something to ask.
+        if closing && !s.quit { d.come_back(); changed = true }
         // Starting up and reading the mailbox leave freed memory behind. Give it back, once.
         if !loaded && !s.busy { let _ = Mac.relief(.None, 0); loaded = true }
         Cocoa.pool_pop(move pool)
     }
+}
+
+/// Where the key at `at` of `--keys` starts and ends, after the `^` that holds Command for it. They are the same
+/// when nothing follows the `^`.
+fn next_key(keys: str, at: u64) -> (u64, u64) {
+    let from = if keys[at..keys.len].starts_with("^") { at + 1 } else { at }
+    (from, if from < keys.len { char_end(std.bytes.of_str(keys), from) } else { from })
 }
 
 /// A web page, or a file that cannot run anything. The others are only shown in Finder.

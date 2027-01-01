@@ -1,0 +1,29 @@
+namespace bloodhuman
+
+test "what the disk did not take is kept, said, and asked about before closing" {
+    provide { std.sys.Host } {
+        let s = State { now: 100u32, save: true, new_prefs: true }
+        let o = State { quit: true }
+        s.save_cache("/dev/null/x")
+        s.save_prefs("/dev/null/x")
+        assert s.save && s.new_prefs
+        s.not_saved(mut o)
+        assert s.trouble == UNSAVED
+        s.quit = true
+        s.not_saved(mut o)
+        assert !s.quit && !o.quit && s.toast.contains("Press Cmd Q again")
+        s.quit = true
+        s.not_saved(mut o)
+        assert s.quit
+        let d = std.r#test.TempDir.with_prefix("save")?
+        s.save_cache(std.r#test.TempDir.path(d))
+        s.save_prefs(std.r#test.TempDir.path(d))
+        assert !s.save && !s.new_prefs && s.trouble == ""
+        std.r#test.TempDir.close(move d)?
+    }
+}
+
+test "the keys of --keys, with a ^ at the end and between" {
+    assert next_key("a^é^", 0) == (0, 1) && next_key("a^é^", 1) == (2, 4) && next_key("a^é^", 4) == (5, 5)
+    assert next_key("^", 0) == (1, 1)
+}

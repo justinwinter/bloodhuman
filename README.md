@@ -1,5 +1,9 @@
 # BloodHuman
 
+It's not Superhuman. It's BloodHuman.
+
+![BloodHuman showing a made-up inbox](docs/inbox.png)
+
 A tiny, keyboard-first Gmail and Google Calendar app for the Mac. The screens, keys and speed that Superhuman people know, written from scratch in [Blood](https://blood-lang.org).
 
 | Same Mac, same day | BloodHuman | Superhuman |
@@ -14,7 +18,7 @@ How these were measured, and what they do not show, is in [RESULTS.md](RESULTS.m
 
 - Sorts the inbox into tabs: Important, News and Other to start with, and your own with rules such as `from:acme.com`, `subject:invoice` or `label:clients`. Plain rules, no model.
 - Keeps two accounts side by side. `⌃ 1` and `⌃ 2` switch.
-- Shows mail with its pictures and layout, without hidden trackers, and never runs its scripts.
+- Shows mail with its pictures and layout, and never runs its scripts. Leaves out tiny, hidden and background pictures and known open trackers where it can spot them. A sender can still tell a mail was opened from an ordinary picture, unless you turn on "Ask before loading pictures" in Settings.
 - Is light or dark, like your Mac or as you choose. Newsletters go dark too.
 - Puts your Gmail signature under new mail.
 - Marks done, reminds, stars, trashes and undoes at once, and tells Gmail in the background. It keeps working offline and sends the changes later.

@@ -80,8 +80,8 @@ fn read_time(w: Vec<str>, mut i: u64, bare: bool) -> Option<i64> {
     }
     if colon is .None && !bare { return .None }
     i += 1
-    // People mean the afternoon when they say 3.
-    .Some((if h >= 1 && h < 7 { h + 12 } else { h }) * 60 + m)
+    // People mean the afternoon when they say 3, and not when they write 03:00.
+    .Some((if h >= 1 && h < 7 && !w[i - 1].starts_with("0") { h + 12 } else { h }) * 60 + m)
 }
 
 fn unit_minutes(w: str) -> i64 {
@@ -107,6 +107,10 @@ pub fn read_when(t: str, now: Moment) -> Option<(Moment, Moment)> {
     let day: Option<i64> = .None
     let start: Option<i64> = .None
     let end: Option<i64> = .None
+    // Whether `start` and `end` say which half of the day they are in: `9 pm`, `noon`, `09:00`, `23:00`.
+    let sure = false
+    let sure_end = false
+    let end_pm = false
     let long: i64 = 30
     // From `in the evening` and the like, for when no hour is given.
     let around: Option<i64> = .None
@@ -187,15 +191,16 @@ pub fn read_when(t: str, now: Moment) -> Option<(Moment, Moment)> {
         let later = i
         let half = i + 1 < w.len() && w[i + 1] is "am" | "a" | "pm" | "p" || x is "noon" | "midnight"
         let got = read_time(w, mut later, true)?
+        let exact = half || x.starts_with("0") || got >= 780 && (seek(x, ":") is .Some(_) && small_number(x[0..2]) is .Some(_))
         // `tonight at 9` and `tomorrow morning at 6`.
         if !half && around is .Some(p) { if p >= 720 && got < 720 { got += 720 } else if p < 720 && got >= 720 { got -= 720 } }
         // `2 - 3 pm`: the first half of the day is the one of the second.
-        if start is .Some(a) { end = .Some(got); if got < a && got + 720 > a { end = .Some(got + 720) } } else { start = .Some(got) }
+        if start is .Some(a) { end = .Some(got); sure_end = exact; end_pm = half; if !exact && got < a && got + 720 > a { end = .Some(got + 720) } } else { start = .Some(got); sure = exact }
         i = later
     }
     if start is .Some(a) && end is .Some(b) {
         // `9 - 10 pm` was read as nine in the morning.
-        if b - a > 720 && b >= 720 && a < 720 && !small(t).contains("am") { start = .Some(a + 720) }
+        if b - a > 720 && b >= 720 && a < 720 && !sure && (end_pm || !sure_end) { start = .Some(a + 720) }
     }
     if ahead > 0 {
         let to = now.plus(ahead)

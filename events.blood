@@ -3,26 +3,23 @@ namespace bloodhuman
 
 const CALENDAR: str = "https://www.googleapis.com/calendar/v3"
 
-/// The events of seven days from day `from`, the names of the calendars they are in, and the main one's time zone.
-pub fn read_week(token: str, from: i64) -> Result<(Vec<Event>, Vec<str>, str), Fault> needs { Wire } {
-    let r = Wire.call(Req { url: "${CALENDAR}/users/me/calendarList?fields=items(id,summary,summaryOverride,primary,selected,timeZone)", bearer: token.clone() })
+/// The events of seven days from day `from`, in Greenwich time, and the names of the calendars they are in.
+pub fn read_week(token: str, from: i64) -> Result<(Vec<Event>, Vec<str>), Fault> needs { Wire } {
+    let r = Wire.call(Req { url: "${CALENDAR}/users/me/calendarList?fields=items(id,summary,summaryOverride,primary,selected)", bearer: token.clone() })
     if check(r) is .Some(f) { return .Err(f) }
     let names: Vec<str> = []
     let events: Vec<Event> = []
-    let zone: str = ""
     let all = field(r.body, "items")
     // The main calendar first.
     for main in [true, false] {
         for at in items(all) {
             let c = all[at.a..at.b]
             if (word(c, "primary") == "true") != main || (!main && word(c, "selected") != "true") || names.len() >= 12 { continue }
-            if main { zone = word(c, "timeZone") }
             let id = word(c, "id")
             let url = "${CALENDAR}/calendars/"
             push_escaped(mut url, id)
-            // A day more on both sides, since the days here are in Greenwich.
+            // A day more on both sides, since Google is asked in Greenwich time.
             url.push("/events?singleEvents=true&maxResults=250&orderBy=startTime&timeMin=${date_text(from - 1)}T00:00:00Z&timeMax=${date_text(from + 8)}T00:00:00Z&fields=items(id,status,summary,start,end,location,hangoutLink,description,attendees(email,displayName))")
-            if zone.len > 0 { url.push("&timeZone="); push_escaped(mut url, zone) }
             let e = Wire.call(Req { url, bearer: token.clone() })
             if check(e) is .Some(f) { if main { return .Err(f) }; continue }
             let list = field(e.body, "items")
@@ -31,7 +28,7 @@ pub fn read_week(token: str, from: i64) -> Result<(Vec<Event>, Vec<str>, str), F
             names.push(if own.len > 0 { own } else { word(c, "summary") })
         }
     }
-    .Ok((events, names, zone))
+    .Ok((events, names))
 }
 
 fn read_event(t: str, calendar: str, color: u8) -> Option<Event> {
@@ -57,13 +54,17 @@ fn read_event(t: str, calendar: str, color: u8) -> Option<Event> {
     })
 }
 
-/// The day and the minute as they are written, in the zone Google was asked for.
+/// A day, or a time such as `2026-12-31T09:00:00-05:00` in Greenwich.
 fn read_moment(t: str) -> Option<Moment> {
     if t.len < 10 || !is_ascii(t) { return .None }
     let d: Option<std.time.Date> = try std.time.parse_date(t[0..10])
     let min: i64 = 0
     if t.len >= 16 { min = small_number(t[11..13])? * 60 + small_number(t[14..16])? }
-    .Some(Moment { day: std.time.days_from_civil(d?), min })
+    let m = Moment { day: std.time.days_from_civil(d?), min }
+    if t.len < 22 { return .Some(m) }
+    let off = small_number(t[t.len - 5..t.len - 3])
+    let more = small_number(t[t.len - 2..t.len])
+    match t[t.len - 6..t.len - 5] { "+" => .Some(m.plus(0 - off? * 60 - more?)), "-" => .Some(m.plus(off? * 60 + more?)), _ => .Some(m) }
 }
 fn date_text(day: i64) -> str { std.time.format_date(std.time.civil_from_days(day)) }
 fn two(n: i64) -> str { "${if n < 10 { "0" } else { "" }}${n}" }
@@ -78,15 +79,15 @@ fn quote_json(t: str) -> str {
     out
 }
 
-fn json_time(m: Moment, zone: str) -> str { "{\"dateTime\":\"${date_text(m.day)}T${two(m.min / 60)}:${two(m.min % 60)}:00\",\"timeZone\":${quote_json(zone)}}" }
-fn event_json(e: Event, zone: str) -> str {
+fn json_time(m: Moment) -> str { "{\"dateTime\":\"${date_text(m.day)}T${two(m.min / 60)}:${two(m.min % 60)}:00Z\"}" }
+fn event_json(e: Event) -> str {
     let guests: str = ""
     for part in split_list(e.guests) { if part.trim().len > 0 { if guests.len > 0 { guests.push(",") }; guests.push("{\"email\":${quote_json(address_of(part))}}") } }
-    "{\"summary\":${quote_json(e.title)},\"location\":${quote_json(e.place)},\"description\":${quote_json(e.notes)},\"start\":${json_time(e.from, zone)},\"end\":${json_time(e.to, zone)},\"attendees\":[${guests}]}"
+    "{\"summary\":${quote_json(e.title)},\"location\":${quote_json(e.place)},\"description\":${quote_json(e.notes)},\"start\":${json_time(e.from)},\"end\":${json_time(e.to)},\"attendees\":[${guests}]}"
 }
 
-pub fn add_event(token: str, e: Event, zone: str) -> Option<Fault> needs { Wire } {
-    check(Wire.call(Req { method: "POST", url: "${CALENDAR}/calendars/primary/events?sendUpdates=all", bearer: token.clone(), kind: "application/json", body: event_json(e, if zone.len > 0 { zone } else { "UTC" }) }))
+pub fn add_event(token: str, e: Event) -> Option<Fault> needs { Wire } {
+    check(Wire.call(Req { method: "POST", url: "${CALENDAR}/calendars/primary/events?sendUpdates=all", bearer: token.clone(), kind: "application/json", body: event_json(e) }))
 }
 
 pub fn remove_event(token: str, calendar: str, id: str) -> Option<Fault> needs { Wire } {

@@ -8,83 +8,292 @@ pub fn has_layout(html: str) -> bool {
     false
 }
 
-/// The HTML without what could act by itself, and without pictures that are only there to report that the
-/// mail was read. The page's own rules stop scripts, frames and forms as well.
+/// The HTML without what could act by itself, and without what is only there to report that the mail was
+/// read: pictures too small or hidden to see, known trackers, and pictures and styles from the web in CSS.
+/// The page's own rules stop scripts, frames, forms and everything else from the web but pictures as well.
 pub fn clean_html(html: str) -> str {
     let out: str = ""
     let at: u64 = 0
+    // The element that hides all that is in it, and how many of its kind are open.
+    let veil: str = ""
+    let deep: u64 = 0
     while at < html.len {
         let .Some(rel) = seek(html[at..html.len], "<") else { break }
         let open = at + rel
         out.push(html[at..open])
-        let name = tag_name(html, open + 1)
-        let end = tag_end(html, open)
-        if name is "script" | "iframe" | "object" | "noscript" { at = past_close(html, end, name); continue }
-        if name is "meta" | "base" | "link" | "embed" || name == "img" && is_tracker(html[open..end]) { at = end; continue }
-        // Keep a comment as it is: some mail puts its styles in one.
-        out.push(html[open..end])
-        at = end
+        let closing = html[open + 1..html.len].starts_with("/")
+        let name = tag_name(html, if closing { open + 2 } else { open + 1 })
+        if name.len == 0 && !closing && !opens_note(html, open) { out.push("<"); at = open + 1; continue }
+        at = tag_end(html, open)
+        if name.len == 0 { continue }
+        let tag = html[open..at]
+        if closing { if name == veil { deep -= 1; if deep == 0 { veil = "" } }; out.push(tag); continue }
+        if name is "script" | "iframe" | "object" | "noscript" | "title" | "textarea" | "template" { at = past_close(html, at, name); continue }
+        if name is "meta" | "base" | "link" | "embed" | "video" | "audio" | "source" { continue }
+        if name == "style" {
+            let end = past_close(html, at, name)
+            let close: Option<u64> = try std.text.rfind(html[at..end], "</")
+            out.push(tag)
+            let css: str = html[at..if close is .Some(z) { at + z } else { end }].clone()
+            out.push(scrub_css(css))
+            out.push("</style>")
+            at = end
+            continue
+        }
+        let (hidden, small_one) = looks(tag)
+        if name is "img" | "image" | "input" { if veil.len > 0 || hidden || small_one || is_tracker(tag) { continue } }
+        else if name == veil { deep += 1 }
+        else if hidden && veil.len == 0 && name is "div" | "span" | "table" | "tr" | "td" { veil = name.clone(); deep = 1 }
+        push_tag(mut out, tag, name.len + 1)
     }
     if at < html.len { out.push(html[at..html.len]) }
     out
 }
 
+/// Whether a comment or something like it starts at `open`, and not just a `<` in the text.
+fn opens_note(html: str, open: u64) -> bool { html[open + 1..html.len].starts_with("!") || html[open + 1..html.len].starts_with("?") }
+
+/// An attribute of a tag: where its name and its value are, and where the next one may start.
+@derive(Copy) struct Attr { name: u64, stop: u64, a: u64, b: u64, next: u64 }
+
+/// The attribute at `at`, as a browser reads it. `.None` at the end of the tag.
+fn next_attr(b: [u8], at: u64) -> Option<Attr> {
+    let i = at
+    while i < b.len() && (b[i] <= 32u8 || b[i] == '/') { i += 1 }
+    if i >= b.len() || b[i] == '>' { return .None }
+    let name = i
+    i += 1
+    while i < b.len() && b[i] > 32u8 && !one_of(b[i], b"/>=") { i += 1 }
+    let stop = i
+    while i < b.len() && b[i] <= 32u8 { i += 1 }
+    if i >= b.len() || b[i] != '=' { return .Some(Attr { name, stop, a: stop, b: stop, next: stop }) }
+    i += 1
+    while i < b.len() && b[i] <= 32u8 { i += 1 }
+    let a = i
+    if i < b.len() && (b[i] == '"' || b[i] == '\'') {
+        i += 1
+        while i < b.len() && b[i] != b[a] { i += 1 }
+        return .Some(Attr { name, stop, a: a + 1, b: i, next: std.num.min(i + 1, b.len()) })
+    }
+    while i < b.len() && b[i] > 32u8 && b[i] != '>' { i += 1 }
+    .Some(Attr { name, stop, a, b: i, next: i })
+}
+
 /// Just after the `>` that ends the tag at `open`. A `>` in quotes does not.
 fn tag_end(html: str, open: u64) -> u64 {
-    let b = std.bytes.of_str(html)
-    if html[open..html.len].starts_with("<!--") { return if seek(html[open..html.len], "-->") is .Some(e) { open + e + 3 } else { html.len } }
-    let quote = 0u8
-    let i = open + 1
-    while i < b.len() {
-        if quote != 0u8 { if b[i] == quote { quote = 0u8 } }
-        else if b[i] == '"' || b[i] == '\'' { quote = b[i] }
-        else if b[i] == '>' { return i + 1 }
-        i += 1
+    let rest = html[open..html.len]
+    if rest.starts_with("<!--") {
+        // The shortest comments there are.
+        if rest.starts_with("<!-->") { return open + 5 }
+        return if seek(rest, "-->") is .Some(e) { open + e + 3 } else { html.len }
+    }
+    let from = if rest.starts_with("</") { open + 2 } else { open + 1 }
+    let i = name_end(html, from)
+    if i > from {
+        while next_attr(html, i) is .Some(a) { i = a.next }
+        if seek(html[i..html.len], ">") is .Some(e) { return i + e + 1 }
     }
     // A quote that never closes: end at the first `>` after all.
-    if seek(html[open..html.len], ">") is .Some(e) { open + e + 1 } else { html.len }
+    if seek(rest, ">") is .Some(e) { open + e + 1 } else { html.len }
 }
 
-/// The value of `name=` in a tag.
-fn attribute(tag: str, name: str) -> str {
-    let low = small(tag)
-    let from: u64 = 0
-    while seek(low[from..low.len], "${name}=") is .Some(rel) {
-        let at = from + rel
-        from = at + name.len + 1
-        if at == 0 || std.bytes.of_str(low)[at - 1] > 32u8 { continue }
-        let rest = tag[from..tag.len]
-        if rest.starts_with("\"") || rest.starts_with("'") {
-            let q: str = rest[0..1].clone()
-            return if seek(rest[1..rest.len], q) is .Some(e) { rest[1..e + 1].clone() } else { "" }
-        }
-        let end: u64 = 0
-        let b = std.bytes.of_str(rest)
-        while end < b.len() && b[end] > 32u8 && b[end] != '>' { end += 1 }
-        return rest[0..end].clone()
+/// The value of an attribute in a tag.
+fn attribute(tag: str, name: str) -> Option<str> {
+    let i = name_end(tag, 1)
+    while next_attr(tag, i) is .Some(a) {
+        if small(tag[a.name..a.stop]) == name { return .Some(tag[a.a..a.b].clone()) }
+        i = a.next
     }
-    ""
+    .None
 }
 
-fn tiny(t: str) -> bool { t is "0" | "1" | "0px" | "1px" }
-fn is_tracker(tag: str) -> bool {
-    let (w, h) = (attribute(tag, "width").trim().clone(), attribute(tag, "height").trim().clone())
-    let style = small(attribute(tag, "style")).replace(" ", "")
-    tiny(w) && tiny(h) || style.contains("display:none") || style.contains("width:1px") && style.contains("height:1px") || style.contains("width:0") && style.contains("height:0")
+/// Copy a tag without the pictures its background would load. `at` is where its name ends.
+fn push_tag(mut out: str, tag: str, at: u64) {
+    let i = at
+    let done: u64 = 0
+    while next_attr(tag, i) is .Some(a) {
+        i = a.next
+        let name = small(tag[a.name..a.stop])
+        if name == "background" && !came_along(unescape(tag[a.a..a.b])) { out.push(tag[done..a.name]); done = i }
+        if name == "style" {
+            let css = unescape(tag[a.a..a.b])
+            let clean = scrub_css(css)
+            if clean != css { out.push(tag[done..a.name]); out.push("style=\"${clean.replace("&", "&amp;").replace("\"", "&quot;")}\""); done = i }
+        }
+    }
+    out.push(tag[done..tag.len])
 }
+
+/// Whether an address is of something inside the mail.
+fn came_along(url: str) -> bool { let u = small(clip(url.trim(), 8)); u.len == 0 || u.starts_with("data:") || u.starts_with("cid:") || u.starts_with("#") }
+
+/// CSS without comments and without anything from the web. What hides an address in a way not known here
+/// takes the whole of it along.
+fn scrub_css(css: str) -> str {
+    let low = small(css)
+    if !low.contains("url(") && !low.contains("@import") && !low.contains("//") && !low.contains("http") && !low.contains("\\") { return css.clone() }
+    let b = std.bytes.of_str(low)
+    let out: str = ""
+    // The same without any address, to look through at the end.
+    let rest: str = ""
+    let at: u64 = 0
+    let done: u64 = 0
+    while at < b.len() {
+        if b[at] != '/' && b[at] != 'u' && b[at] != '@' { at += 1; continue }
+        let here = low[at..low.len]
+        let end = at
+        let keep: str = ""
+        if b[at] == '/' && here.starts_with("/*") { end = at + 2 + (seek(here[2..here.len], "*/") ?? here.len) + 2; keep = " " }
+        else if b[at] == 'u' && here.starts_with("url(") {
+            let a = at + 4
+            while a < b.len() && b[a] <= 32u8 { a += 1 }
+            let z = a
+            if a < b.len() && (b[a] == '"' || b[a] == '\'') { z += 1; while z < b.len() && b[z] != b[a] { z += 1 }; a += 1 }
+            end = z
+            while end < b.len() && b[end] != ')' { end += 1 }
+            let to = low[a..if a > at + 4 && one_of(b[a - 1], b"\"'") { z } else { end }]
+            end = std.num.min(end + 1, b.len())
+            keep = if came_along(to) { css[at..end].clone() } else { "url(data:,)" }
+        } else if b[at] == '@' && here.starts_with("@import") {
+            end = at + 7
+            let quote = 0u8
+            while end < b.len() && (quote != 0u8 || b[end] != ';') {
+                if quote != 0u8 { if b[end] == quote { quote = 0u8 } } else if b[end] == '"' || b[end] == '\'' { quote = b[end] } else if b[end] == '(' { quote = ')' }
+                end += 1
+            }
+            end += 1
+        } else { at += 1; continue }
+        out.push(css[done..at])
+        rest.push(low[done..at])
+        rest.push(" ")
+        out.push(keep)
+        at = std.num.min(end, b.len())
+        done = at
+    }
+    out.push(css[done..css.len])
+    rest.push(low[done..low.len])
+    let plain = if rest.contains("\\") { small(css_plain(rest)) } else { move rest }
+    for mark in ["//", "http:", "https:", "url(", "@import"] { if plain.contains(mark) { return "" } }
+    out
+}
+
+/// CSS with its `\` escapes read.
+fn css_plain(t: str) -> str {
+    let b = std.bytes.of_str(t)
+    let out: str = ""
+    let i: u64 = 0
+    while i < b.len() {
+        let end = char_end(b, i)
+        if b[i] != '\\' { out.push(t[i..end]); i = end; continue }
+        i += 1
+        let n: u64 = 0
+        while n < 6 && hex(b, i + n, 1) < 16u32 { n += 1 }
+        if n == 0 { continue }
+        std.text.push_scalar(mut out, std.num.min(hex(b, i, n), 0xD7FFu32))
+        i += n
+        if i < b.len() && b[i] <= 32u8 { i += 1 }
+    }
+    out
+}
+
+/// How a length starts: its whole number, whether all of it is zero, and its unit.
+fn length(t: str) -> (u64, bool, str) {
+    let b = std.bytes.of_str(t)
+    let i: u64 = 0
+    let n: u64 = 0
+    let zero = true
+    let dot = false
+    while i < b.len() && (b[i] >= '0' && b[i] <= '9' || b[i] == '.') {
+        if b[i] == '.' { dot = true } else { if b[i] != '0' { zero = false }; if !dot && n < 100_000 { n = n * 10 + (b[i] - '0').to_u64() } }
+        i += 1
+    }
+    (if i == 0 { 100_000 } else { n }, zero && i > 0, t[i..t.len].trim().clone())
+}
+/// Two pixels at most.
+fn tiny(t: str) -> bool { let (n, zero, unit) = length(t.trim()); zero || n <= 2 && (unit.len == 0 || unit == "px") }
+
+/// What the tag itself says about how it is seen: whether it is hidden, and whether it is too small.
+fn looks(tag: str) -> (bool, bool) {
+    let hidden = attribute(tag, "hidden") is .Some(_)
+    let little = tiny(attribute(tag, "width") ?? "") || tiny(attribute(tag, "height") ?? "")
+    let .Some(css) = attribute(tag, "style") else { return (hidden, little) }
+    for part in std.text.split(small(unescape(css)), ";") {
+        let .Some(c) = seek(part, ":") else { continue }
+        let v: str = part[c + 1..part.len].clone()
+        v = v.replace("!important", "")
+        v = v.trim().clone()
+        match part[0..c].trim() {
+            "display" => if v == "none" { hidden = true }
+            "visibility" => if v is "hidden" | "collapse" { hidden = true }
+            "opacity" => if length(v).1 { hidden = true }
+            "left" | "top" | "right" | "bottom" | "margin" | "margin-left" | "margin-top" => if v.starts_with("-") { let n = length(v[1..v.len]).0; if n >= 500 { hidden = true } }
+            "width" | "height" | "max-width" | "max-height" => if tiny(v) { little = true; if part.contains("max-height") && length(v).1 { hidden = true } }
+            _ => {}
+        }
+    }
+    (hidden, little)
+}
+
+/// What the addresses of pictures that count opened mail have in them.
+const TRACKERS: [str; 14] = ["/track/open", "/wf/open", "/ss/o/", "/e/o/", "/trk/open", "/open.aspx", "/o.gif", "/pixel.gif", "awstrack.me/i0/", "mailtrack.io/", "yesware.com/", "getnotify.com/", "google-analytics.com/", "facebook.com/tr?"]
+fn is_tracker(tag: str) -> bool {
+    let to = small(unescape(attribute(tag, "src") ?? ""))
+    for t in TRACKERS { if to.contains(t) { return true } }
+    false
+}
+
+/// Whether the page would load pictures from the web.
+pub fn has_remote(html: str) -> bool {
+    let at: u64 = 0
+    while seek(html[at..html.len], "<") is .Some(rel) {
+        let open = at + rel
+        at = open + 1
+        if !(tag_name(html, at) is "img" | "image" | "input") { continue }
+        at = tag_end(html, open)
+        for name in ["src", "srcset", "href", "xlink:href"] { if attribute(html[open..at], name) is .Some(to) { if !came_along(unescape(to)) { return true } } }
+    }
+    false
+}
+
+/// Where the text asks for the picture `id`, which is not where it asks for one whose name only starts like that.
+fn picture_places(html: str, id: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if id.len == 0 { return out }
+    let b = std.bytes.of_str(html)
+    let mark = "cid:${id}"
+    let at: u64 = 0
+    while seek(html[at..html.len], mark) is .Some(rel) {
+        let end = at + rel + mark.len
+        if end >= b.len() || b[end] <= 32u8 || one_of(b[end], b"\"'<>)&") { out.push(at + rel) }
+        at = end
+    }
+    out
+}
+/// How many bytes a picture of `size` adds to the page when it is in `places` places.
+fn picture_cost(places: u64, size: u64) -> u64 { places * (size / 3 * 4 + 100) }
 
 /// Puts pictures that came with the mail where the text asks for them.
 pub fn put_picture(html: str, id: str, kind: str, data: Vec<u8>) -> str {
-    html.replace("cid:${id}", "data:${kind};base64,${std.enc.base64_str(data, .Standard)}")
+    let places = picture_places(html, id)
+    if places.len() == 0 { return html.clone() }
+    let what = "data:${kind};base64,${std.enc.base64_str(data, .Standard)}"
+    let out: str = ""
+    let done: u64 = 0
+    for at in places { out.push(html[done..at]); out.push(what); done = at + 4 + id.len }
+    out.push(html[done..html.len])
+    out
 }
 
 /// Runs in the page: tells its height and which link was clicked through the title, fits wide mail to the
 /// column, and in the dark turns light paper dark and the words on it light. Pictures, and what was dark already, stay.
 pub const PAGE_SCRIPT: str = "(()=>{const d=document.documentElement,b=document.body,id=d.dataset.n;let n=0,said='';const say=()=>{const h='h'+id+' '+Math.ceil(b.getBoundingClientRect().height);if(h!=said){said=h;document.title=h}};const fit=()=>{b.style.zoom=1;const w=d.clientWidth,k=b.scrollWidth;if(k>w+1)b.style.zoom=w/k;say()};if(d.dataset.dark){const all=[b,...b.querySelectorAll('*')].slice(0,6000),to=[],on=new Map();const li=c=>{const m=c.match(/[\\d.]+/g)||[0,0,0];return m.length>3&&m[3]<.5?-1:(.3*m[0]+.59*m[1]+.11*m[2])/255};for(const e of all){if(e.tagName=='IMG')continue;const c=getComputedStyle(e),up=on.has(e.parentNode)?on.get(e.parentNode):true,g=li(c.backgroundColor),o=c.backgroundImage!='none'?false:g<0?up:g>.55;on.set(e,o);to.push([e,o,c.color,g>.55&&o?c.backgroundColor:'',c.borderTopWidth!='0px'||c.borderBottomWidth!='0px'?c.borderTopColor:''])}const set=(e,k,v)=>e.style.setProperty(k,v,'important'),f=(c,s,l)=>'hsl(from '+c+' h calc(s * '+s+') calc('+l+') / alpha)';for(const [e,o,c,g,r] of to){set(e,'color',o&&li(c)<.62?f(c,.9,'92 - l * .6'):c);if(g)set(e,'background-color',f(g,.35,'100 - l * .85'));if(r&&o&&li(r)>.55)set(e,'border-color',f(r,.35,'100 - l * .8'))}}new ResizeObserver(say).observe(b);addEventListener('load',fit);addEventListener('resize',fit);fit();document.addEventListener('click',e=>{const a=e.target.closest&&e.target.closest('a[href]');if(a){e.preventDefault();said='';document.title='g'+id+'.'+(++n)+' '+a.href}},true);document.addEventListener('submit',e=>e.preventDefault(),true)})()"
 
+/// Whether the pictures a letter has on the web are loaded.
+pub fn State.loads(s: State, l: Letter) -> bool { s.prefs.pictures || s.loaded.contains(l.id) }
+
 /// The whole page for a letter. `n` tells it from the page that was there before.
 pub fn web_page(l: Letter, s: State, n: u64) -> str {
-    let from = if s.prefs.pictures { "https: http: data:" } else { "data:" }
+    let from = if s.loads(l) { "https: http: data:" } else { "data:" }
     let hide = if l.quote < l.text.len && !s.quotes { ".gmail_quote,.gmail_quote_container,blockquote[type=cite],#appendonsend~*,#divRplyFwdMsg,#divRplyFwdMsg~*{display:none!important}" } else { "" }
     let ink = if s.dark { "" } else { "color:#222;" }
     "<!DOCTYPE html><html data-n=\"${n}\"${if s.dark { " data-dark=1" } else { "" }}><head><meta charset=utf-8><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src ${from}; style-src 'unsafe-inline'; font-src data:; form-action 'none'; base-uri 'none'\"><meta name=referrer content=no-referrer><style>html,body{margin:0;padding:0;overflow:hidden;background:transparent}body{font:16px/1.5 -apple-system;${ink}overflow-wrap:break-word}img{max-width:100%}a{color:#4F8FC4}${hide}</style></head><body>${l.html}</body></html>"

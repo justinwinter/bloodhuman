@@ -59,3 +59,66 @@ test "curl config cannot be broken out of" {
     assert c.contains("url = \"https://x/\\\"\\nurl = \\\"file:///etc/passwd\"\n")
     assert c.contains("Bearer t\\\\\"\n")
 }
+
+/// A mail whose body is the JSON in the test. Files asked for by id come back with their id as content.
+layer Wire.One(payload: str): Wire {
+    fn call(req: Req) -> Resp {
+        if req.url.contains("/attachments/busy") { return Resp { status: 429 } }
+        if req.url.contains("/attachments/gone") { return Resp { status: 404 } }
+        if seek(req.url, "/attachments/") is .Some(at) { return Resp { status: 200, body: "{\"data\":\"${b64(req.url[at + 13..req.url.len])}\"}" } }
+        Resp { status: 200, body: "{\"messages\":[{\"id\":\"1a\",\"payload\":${payload}}]}" }
+    }
+}
+fn b64(t: str) -> str { std.enc.base64_str(std.bytes.of_str(t), .Url) }
+fn leaf(kind: str, t: str) -> str { "{\"mimeType\":\"${kind}\",\"body\":{\"size\":${t.len},\"data\":\"${b64(t)}\"}}" }
+fn many(kind: str, parts: Vec<str>) -> str { "{\"mimeType\":\"multipart/${kind}\",\"parts\":[${std.text.join(parts, ",")}]}" }
+fn pic(id: str, size: u64) -> str { "{\"mimeType\":\"image/png\",\"filename\":\"p.png\",\"headers\":[{\"name\":\"Content-ID\",\"value\":\"<${id}>\"}],\"body\":{\"size\":${size},\"attachmentId\":\"${id}\"}}" }
+fn open_one(payload: str) -> Letter {
+    provide { Wire.One(payload) } {
+        let .Ok(got) = open_thread("good", 1, false) else { assert false; return Letter {} }
+        got[0].clone()
+    }
+}
+
+test "the forms of a mail are a choice, and its parts are all shown in order" {
+    let both = many("alternative", [leaf("text/plain", "plain"), leaf("text/html", "<table>page</table>"), leaf("text/calendar", "BEGIN")])
+    let l = open_one(both)
+    assert l.text == "plain" && l.html == "<table>page</table>" && l.files.len() == 0
+    // Words, then a page on its own, then a footer.
+    l = open_one(many("mixed", [leaf("text/plain", "intro"), leaf("text/html", "<table>section</table>"), leaf("text/plain", "a < b")]))
+    assert l.text == "intro\n\nsection\n\na < b" && l.html == "<div>intro</div><table>section</table><div>a &lt; b</div>"
+    // The same words are there once, whichever form is shown.
+    l = open_one(many("mixed", [both, leaf("text/html", "<p>foot</p>")]))
+    assert l.text == "plain\n\nfoot" && l.html == "<table>page</table><p>foot</p>"
+    l = open_one(many("alternative", [leaf("text/plain", "all"), many("mixed", [leaf("text/html", "<table>1</table>"), "{\"mimeType\":\"application/pdf\",\"filename\":\"a.pdf\",\"body\":{\"size\":5,\"attachmentId\":\"z\"}}", leaf("text/html", "<p>2</p>")])]))
+    assert l.text == "all" && l.html == "<table>1</table><p>2</p>" && l.files[0].name == "a.pdf"
+    // Only the root of related parts is the mail. The others belong to it.
+    l = open_one(many("related", [leaf("text/html", "<img src=\"cid:a\">"), pic("a", 1), leaf("text/css", "p{}")]))
+    assert l.html == "<img src=\"data:image/png;base64,YQ==\">" && l.text == "" && l.files.len() == 1 && l.files[0].name == "file.css"
+}
+
+test "a part is read wherever Gmail keeps it" {
+    // A long body comes by its id, and a small file comes at once.
+    let l = open_one(many("mixed", ["{\"mimeType\":\"text/plain\",\"filename\":\"\",\"body\":{\"size\":9,\"attachmentId\":\"longbody\"}}", "{\"mimeType\":\"text/plain\",\"filename\":\"n.txt\",\"body\":{\"size\":2,\"data\":\"aGk\"}}", "{\"mimeType\":\"application/pdf\",\"filename\":\"\",\"body\":{\"size\":3,\"attachmentId\":\"p\"}}"]))
+    assert l.text == "longbody" && l.files.len() == 2 && l.files[1].name == "file.pdf"
+    provide { Wire.One("") } {
+        assert read_file("good", "1a", l.files[0]) == .Some([104u8, 105u8]) && read_file("good", "1a", l.files[1]) == .Some([112u8])
+    }
+    assert open_one("{\"mimeType\":\"text/plain\",\"body\":{\"size\":9,\"attachmentId\":\"gone\"}}").text.contains("could not be loaded")
+    // Not half a mail: it is asked for again.
+    provide { Wire.One("{\"mimeType\":\"text/plain\",\"body\":{\"size\":9,\"attachmentId\":\"busy\"}}") } { assert open_thread("good", 1, false) is .Err(.Busy) }
+}
+
+test "one picture used a thousand times does not fill the memory" {
+    let page: str = ""
+    for _ in 0..1000 { page.push("<img src=cid:a>") }
+    let l = open_one(many("related", [leaf("text/html", page), pic("a", 1_000_000), pic("b", 1_000_000)]))
+    assert l.html.len < 20_000 && l.files.len() == 2
+}
+
+test "old charsets and encoded headers in an opened mail" {
+    let l = open_one("{\"mimeType\":\"text/plain\",\"headers\":[{\"name\":\"From\",\"value\":\"=?iso-8859-1?Q?Zo=EB=2C_X?= <z@x.example>\"},{\"name\":\"Content-Type\",\"value\":\"text/plain; format=flowed; charset=\\\"windows-1252\\\"\"}],\"body\":{\"size\":5,\"data\":\"Y2Fm6ZM\"}}")
+    assert l.text == "café“" && l.from == "Zoë, X" && l.email == "z@x.example"
+    let .Some(t) = summary("{\"id\":\"1\",\"messages\":[{\"id\":\"1\",\"payload\":{\"headers\":[{\"name\":\"From\",\"value\":\"=?utf-8?B?Wm/Dqw==?= <z@x.example>\"},{\"name\":\"Subject\",\"value\":\"=?utf-8?Q?Caf=C3=A9?=\"}]}}]}", Rules {}, false) else { assert false; return }
+    assert t.name == "Zoë" && t.subject == "Café"
+}

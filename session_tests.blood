@@ -35,3 +35,35 @@ test "form values are escaped, and the answer is read back" {
     assert s == "q=a%20b%26c%3D%C3%A9%2F~"
     assert read_answer("GET /?code=a%20b%26c%3D%C3%A9%2F~%zz%4&state=abc HTTP/1.1\r\n", "abc") == .Some("a b&c=é/~%zz%4")
 }
+
+layer Wire.Who: Wire {
+    fn call(req: Req) -> Resp {
+        if req.bearer == "nobody" { return Resp { status: 200, body: "{}" } }
+        if req.url.ends_with("/profile") { Resp { status: 200, body: "{\"emailAddress\":\"${req.bearer}@x.example\"}" } } else { Resp {} }
+    }
+}
+fn refused(r: Result<str, Fault>) -> str { match r { .Ok(_) => "", .Err(f) => f.say() } }
+
+test "an account never changes hands, and nobody has two" {
+    provide { std.sys.Host, Wire.Who } {
+        let d = std.r#test.TempDir.with_prefix("claim")?
+        let dir = std.r#test.TempDir.path(d)
+        let two = "${dir}/2"
+        let _ = try std.sys.Fs.create_dir_mode(two, 0o700u32)
+        assert claim("ann", dir) is .Ok(m) && m == "ann@x.example"
+        // Asking alone changes nothing.
+        assert owner(dir) == ""
+        keep_owner(dir, "ann@x.example")
+        assert claim("Ann", dir) is .Ok(_)
+        assert refused(claim("bob", dir)) == "You signed in as bob@x.example. This account is ann@x.example."
+        assert refused(claim("ann", two)) == "You signed in as ann@x.example, which is already your other account."
+        assert claim("bob", two) is .Ok(_)
+        keep_owner(two, "bob@x.example")
+        assert refused(claim("ann", two)) == "You signed in as ann@x.example. This account is bob@x.example."
+        assert claim("nobody", dir) is .Err(.Refused { .. })
+        // Who it belongs to is written once.
+        keep_owner(dir, "bob@x.example")
+        assert owner(dir) == "ann@x.example"
+        std.r#test.TempDir.close(move d)?
+    }
+}

@@ -50,7 +50,7 @@ pub fn State.answer_demo(mut s: State) {
     let jobs = std.mem.take(mut s.person_jobs)
     for job in move jobs {
         match move job {
-            .Open { id, .. } => {
+            .Open { id, hist, .. } => {
                 let letters: Vec<Letter> = []
                 let .Some(at) = s.store.find(id) else { continue }
                 let r = s.store.rows[at]
@@ -64,7 +64,7 @@ pub fn State.answer_demo(mut s: State) {
                     if k > 0 { text.push("\n\nOn Tuesday, ${first} wrote:\n> ${LINES[id % 8]}") }
                     letters.push(Letter { id: "${id}.${k}", from: first.clone(), email: s.store.email(r).to_owned(), to: s.me.clone(), ts: r.ts - ((n - 1 - k) * 5400).to_u32(), text, quote, html, files: if id == 2 && k + 1 == n { [File { name: "Q1 budget.pdf", size: 48213, id: "x" }] } else { [] }, message_id: "<${id}.${k}@example>", mine })
                 }
-                s.hear(.Opened { id, letters })
+                s.hear(.Opened { id, letters, hist })
             }
             .Send { .. } => s.hear(.Sent)
             .Find { query, .. } => {
@@ -73,6 +73,8 @@ pub fn State.answer_demo(mut s: State) {
                 s.hear(.Found { query, ids, next: "", more: false })
             }
             .Signature => s.hear(.Signature { html: "<b>Ada Example</b><br>Orchard Works" })
+            .Add { .. } => { for i in 0..s.cal.events.len() { if s.cal.events[i].id.len == 0 { s.cal.events[i].id = "n${i}" } }; s.hear(.EventDone { why: "", done: "Event created" }) }
+            .Remove { .. } => s.hear(.EventDone { why: "", done: "Event deleted" })
             .Labels => s.hear(.Labels { names: ["Clients", "Family", "Receipts", "Travel"] })
             _ => {}
         }
@@ -97,7 +99,6 @@ pub fn State.fill_week(mut s: State) {
     }
     s.cal.events.push(Event { id: "w", title: "Office closed", from: Moment { day: sunday + 4, min: 0 }, to: Moment { day: sunday + 5, min: 0 }, whole: true, color: 2u8 })
     s.cal.calendars = ["Work", "Shared", "Holidays", "Home"]
-    s.cal.zone = "America/New_York"
 }
 
 /// A made-up newsletter with a layout and pictures.
