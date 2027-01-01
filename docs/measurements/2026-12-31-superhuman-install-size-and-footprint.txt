@@ -1,0 +1,78 @@
+# Superhuman disk size and memory, first reading. Verbatim command output recovered from the log of this work session, times in UTC (18:47Z = 13:47 in New York). Superhuman was already running and was not touched. Home folder shown as ~, user name as USER. The per-process footprints sum to 109+3+116+12+171+26+26+952+23 = about 1,438 MB.
+
+$ du -sk /Applications/Superhuman.app; du -sk ~/Library/Application\ Support/Superhuman 2>&1; du -sk ~/Library/Caches/*uperhuman* 2>&1; ls ~/Library/Caches | grep -i -E "superhuman"; ls ~/Library/Application\ Support | grep -i superhuman; echo ---; ps -axo rss,comm | grep -i "Superhuman.app" | grep -v grep | awk '{s+=$1} END {print s/1024 " MB RSS total, " NR " procs"}'; echo ---; footprint Superhuman 2>&1 | tail -25; ls ~/Documents/Claude/bmail-comps 2>&1 | head
+# run at 2026-12-31T18:47:17.993Z (UTC); result logged 2026-12-31T18:47:18.915Z
+316964	/Applications/Superhuman.app
+2129780	~/Library/Application Support/Superhuman
+80	~/Library/Caches/com.superhuman.electron
+8	~/Library/Caches/com.superhuman.electron.ShipIt
+com.superhuman.electron
+com.superhuman.electron.ShipIt
+Superhuman
+---
+460.516 MB RSS total, 9 procs
+---
+  48 KB        0 B          0 B          3    IOKit
+  38 KB        0 B          0 B          1    __OBJC_RW
+  32 KB        0 B          0 B          1    Activity Tracing
+  32 KB        0 B          0 B          2    OS Alloc Once
+  32 KB        0 B          0 B          2    CoreGraphics
+  16 KB        0 B          0 B          1    Deferred Reclaim
+  16 KB        0 B          0 B          2    IOAccelerator (graphics)
+  16 KB        0 B          0 B          2    Foundation
+  16 KB        0 B          0 B          1    ColorSync
+    0 B      39 MB          0 B       1185    __TEXT
+    0 B    3424 KB          0 B         59    mapped file
+    0 B    2016 KB          0 B       1099    __DATA_CONST
+    0 B        0 B          0 B          1    __OBJC_RO
+    0 B        0 B          0 B          8    __LINKEDIT
+    0 B        0 B          0 B          1    __FONT_DATA
+    0 B        0 B          0 B          1    PROTECTED_MEMORY
+    0 B        0 B          0 B          1    __CTF
+    0 B        0 B          0 B       1085    __AUTH_CONST
+    ---        ---          ---        ---    ---
+ 109 MB      45 MB       176 KB      22291    TOTAL
+
+Auxiliary data:
+    phys_footprint: 109 MB
+    phys_footprint_peak: 131 MB
+
+ls: ~/Documents/Claude/bmail-comps: No such file or directory
+
+$ tot=0; for p in $(pgrep -f "Superhuman.app"); do f=$(footprint -p $p 2>/dev/null | grep phys_footprint: | awk '{print $2" "$3}'); echo "$p $f"; done; ls ~/Library/Application\ Support/Superhuman | head -20; du -sk ~/Library/Application\ Support/Superhuman/* 2>/dev/null | sort -rn | head -5
+# run at 2026-12-31T18:47:20.915Z (UTC); result logged 2026-12-31T18:47:22.094Z
+45393 109 MB
+45424 3009 KB
+45425 116 MB
+45426 12 MB
+45433 171 MB
+45437 26 MB
+45438 26 MB
+45439 952 MB
+45473 23 MB
+Cache
+Code Cache
+Cookies
+Cookies-journal
+Crashpad
+DIPS
+DIPS-wal
+DawnGraphiteCache
+DawnWebGPUCache
+Extension State
+File System
+GPUCache
+GPUPersistentCache
+GraphiteDawnCache
+IndexedDB
+Local State
+Local Storage
+Network Persistent State
+Notification Resources
+Preferences
+1236592	~/Library/Application Support/Superhuman/Service Worker
+532400	~/Library/Application Support/Superhuman/Cache
+298316	~/Library/Application Support/Superhuman/Code Cache
+47572	~/Library/Application Support/Superhuman/File System
+12188	~/Library/Application Support/Superhuman/GraphiteDawnCache
+

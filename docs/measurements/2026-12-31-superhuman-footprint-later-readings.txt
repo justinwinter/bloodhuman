@@ -1,0 +1,8 @@
+# Superhuman total footprint, 19:38Z (14:38 New York). Footprint sum over 9 processes and RSS sum. Verbatim.
+
+$ cd ~/Documents/Claude/bmail-comps; for p in $(pgrep -f "Superhuman.app"); do footprint -p $p 2>/dev/null | grep phys_footprint: | awk '{print $2" "$3}'; done | awk '{if($2=="KB")s+=$1/1024; else if($2=="GB")s+=$1*1024; else s+=$1; n++} END {print "footprint "n" procs "s" MB"}'; ps -axo rss,command | grep "Superhuman.app" | grep -v grep | awk '{s+=$1} END {print "RSS "s/1024" MB"}'; date -u +%H:%MZ
+# run at 2026-12-31T19:38:39.346Z (UTC); result logged 2026-12-31T19:38:40.461Z
+footprint 9 procs 1521.94 MB
+RSS 1269.7 MB
+19:38Z
+

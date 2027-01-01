@@ -1,0 +1,6 @@
+# bloodhuman --time, installed kit13 build, 2027-01-01T04:35Z; $ ~/Applications/BloodHuman.app/Contents/MacOS/bloodhuman --demo --time (made-up demo mail)
+Window made: 619916 us
+First picture: 680232 us
+Next thread: 1771 us, slowest 3808 us
+Open a thread: 1805 us, slowest 71349 us
+Mark done: 1694 us, slowest 2630 us
