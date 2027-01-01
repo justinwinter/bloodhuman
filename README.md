@@ -195,7 +195,7 @@ Made by Open Hearth Labs LLC. Apache-2.0.
 
 ## Who did this
 
-<a href="https://iamjustinwinter.com/"><img src="docs/justin.jpg" width="140" alt="Justin Winter"></a>
+<a href="https://iamjustinwinter.com/"><img src="docs/brand/justin-wide-blood.jpg" width="600" alt="Justin Winter. See what else I'm building"></a>
 
 Hi, I'm [Justin Winter](https://iamjustinwinter.com/). I build stuff on the side and write about pretty much all of it.
 
@@ -209,3 +209,4 @@ Hi, I'm [Justin Winter](https://iamjustinwinter.com/). I build stuff on the side
 
 If this made you smile, hit the star. I'm going to be checking that number way too much.
 
+<a href="https://join.thecompositor.co/github"><img src="docs/brand/compositor-wide-blood.png" width="600" alt="Stop collecting tools. Start composing. Read The Compositor"></a>
