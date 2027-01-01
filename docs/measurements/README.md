@@ -14,7 +14,7 @@ Most files are the verbatim output of the commands shown inside them, copied fro
 | `2027-01-01-bloodhuman-time-kit10-and-kit13.txt` | `bloodhuman --demo --time` output: the 1.4 ms run behind the README, plus later builds | 31 Dec 22:33 onward |
 | `2026-12-31-bloodhuman-memory-runs-earlier-build.txt` | Memory runs of an earlier, smaller build (535,216-byte program) | 31 Dec 15:21 New York |
 | `2027-01-01-rerun-footprint-ps-du.txt` | Fresh re-run on the launch build (kit13): sizes, process counts, memory, idle processor time, both apps, in one command list | 31 Dec 23:34 New York |
-| `2027-01-01-rerun-bloodhuman-time.txt` | Fresh `--time` run on the launch build (the machine was busy; first-window time is slow, key presses are the same) | 31 Dec 23:35 New York |
+| `2027-01-01-rerun-bloodhuman-time.txt` | Fresh `--time` run on the launch build (the machine was busy; first-window time is slow, and key presses read 1.8 ms) | 31 Dec 23:35 New York |
 
 ## The commands
 

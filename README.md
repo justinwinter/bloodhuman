@@ -8,7 +8,7 @@ I use a really good email app. Then I looked at what it was doing to my laptop: 
 
 I'm not a software engineer. This got way out of hand, haha.
 
-**[Build from source for now](#build).** There is no ready-made download yet, because the app is not notarized by Apple. To use it with your own mail you also make a free [Google Cloud key](#use-it-with-google), which takes about 10 minutes. The [demo](#try-it-without-an-account) needs no key and no account.
+**[Build from source for now](#get-set-up).** There is no ready-made download yet, because the app is not notarized by Apple. To use it with your own mail you also make a free [Google Cloud key](#use-it-with-google), which takes about 10 minutes. The [demo](#try-it-without-an-account) needs no key and no account.
 
 ## The short version, in pictures
 
@@ -57,17 +57,17 @@ A tiny, keyboard-first Gmail and Google Calendar app for the Mac. The screens, k
 
 ## BloodHuman vs Superhuman
 
-| Same Mac, same day | BloodHuman | Superhuman |
+| | BloodHuman | Superhuman |
 |---|---|---|
 | App on disk | 0.8 MB | 310 MB |
 | Memory in use | 33 MB | 1,520 MB |
 | Processes | 1 | 9 |
 | Work per key press | 1.4 ms, made-up mail | 21 ms, real mail |
-| Price | $0 | $40 a month when billed monthly, so $480 a year; billed annually it is $396 |
+| Price | $0 | $480 a year |
 
-<sub>One MacBook Pro, 31 Dec 2026, both apps with a real Gmail inbox open for the memory row. The key presses were timed on different mail and with different methods, so read that row as rough. Price: [superhuman.com/mail/pricing](https://superhuman.com/mail/pricing), 31 Dec 2026, Business plan.</sub>
+<sub>One MacBook Pro, 31 Dec 2026, both apps with a real Gmail inbox open for the memory row. Open a mail with a layout and BloodHuman goes to about 71 MB, then about 45 MB a minute after you go back. The key presses were timed on different mail and with different methods, so read that row as rough. Superhuman costs $40 a month when billed monthly, so $480 a year; billed annually it is $396. That is the Business plan, from [superhuman.com/mail/pricing](https://superhuman.com/mail/pricing), 31 Dec 2026.</sub>
 
-Superhuman does a lot more: AI, teams, more accounts, full offline mail. If you need those, keep it. How everything was measured is in [RESULTS.md](docs/RESULTS.md), and the raw output is in [docs/measurements](docs/measurements).
+If you need AI, teams, more than two accounts or all your mail offline, keep Superhuman. The raw output behind this table, and the commands, are in [docs/measurements](docs/measurements). The 71 and 45 MB were read off by hand.
 
 ## What it does
 
@@ -76,7 +76,8 @@ Superhuman does a lot more: AI, teams, more accounts, full offline mail. If you 
 - Shows mail with its pictures and layout, and never runs its scripts. Leaves out tiny, hidden and background pictures and known open trackers where it can spot them. A sender can still tell a mail was opened from an ordinary picture, unless you turn on "Ask before loading pictures" in Settings.
 - Is light or dark, like your Mac or as you choose. Newsletters go dark too.
 - Puts your Gmail signature under new mail.
-- Marks done, reminds, stars, trashes and undoes at once, and tells Gmail in the background. It keeps working offline and sends the changes later.
+- Marks done, stars, trashes and undoes at once, and tells Gmail in the background. Offline you can still go through the list, and the changes go out later. Opening new mail and sending need a connection.
+- Reminds you later. Reminders live on this Mac, so mail comes back while BloodHuman is open.
 - Shows a thread as one page, and answers right under the letter.
 - Writes, replies and forwards, with files, Cc and Bcc, and ten seconds to change your mind.
 - Takes plain words for reminders and events: `3 days`, `8 am`, `fri 2pm - 3pm`.
@@ -97,9 +98,21 @@ Superhuman does a lot more: AI, teams, more accounts, full offline mail. If you 
 | `X` `⇧ J` `⇧ K` | select, select more | `Tab` | next tab |
 | `N` `P` `O` | next letter, previous letter, fold | `⌘ ⇧ U` | attach |
 | `1` `2` | mail, calendar | `B` | new event |
-| `G` then `I` `S` `D` `T` `E` `H` | inbox, starred, drafts, sent, done, reminders | `⌘ K` `⌘ ,` | everything else, settings |
+| `G` then `I` `S` `D` `T` `E` `H` | inbox, starred, your draft, sent, done, reminders | `⌘ K` `⌘ ,` | everything else, settings |
 
 Rest the mouse on anything to see its key.
+
+## Get set up
+
+You need a Mac with Apple silicon and macOS 15 or later, Xcode's command line tools and [Blood](https://blood-lang.org) 0.0.28.
+
+```sh
+xcode-select --install
+curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version 0.0.28
+export PATH="$HOME/.blood/bin:$PATH"
+git clone https://github.com/justinwinter/bloodhuman
+cd bloodhuman
+```
 
 ## Try it without an account
 
@@ -114,24 +127,34 @@ That opens a made-up mailbox. Nothing in it is real and nothing is sent.
 Google asks every mail app to bring its own key, so you make one once. It takes about 10 minutes:
 
 1. In [Google Cloud](https://console.cloud.google.com/apis/library), make a project and turn on the Gmail API and the Google Calendar API.
-2. Fill in the [sign-in screen](https://console.cloud.google.com/auth/overview): any name, your own address, **External**. Then press **Publish app** under [Audience](https://console.cloud.google.com/auth/audience). If you skip that, Google signs you out every week.
-3. Under [Clients](https://console.cloud.google.com/auth/clients), create a client of type **Desktop app** and download its JSON.
-4. Save it as `~/.bloodhuman/client.json`, start BloodHuman and press Enter.
-5. Google warns that the app isn't verified. That's your own key, which Google hasn't reviewed. Press **Advanced**, then **Go to** your app.
+2. Open the [sign-in screen](https://console.cloud.google.com/auth/overview), press **Get started**, and give it any name, your own address and **External**. Then press **Publish app** under [Audience](https://console.cloud.google.com/auth/audience). If you skip that, Google signs you out every week.
+3. Under [Clients](https://console.cloud.google.com/auth/clients), create a client of type **Desktop app** and download its JSON right away, from the box that pops up.
+4. Put it where BloodHuman looks, then start BloodHuman and press Enter:
+   ```sh
+   mkdir -p -m 700 ~/.bloodhuman
+   mv ~/Downloads/client_secret_*.json ~/.bloodhuman/client.json
+   ```
+5. Google says it hasn't verified this app. That's your own key, which Google hasn't reviewed. Press **Advanced**, then **Go to** your app, and allow what it asks for.
 
 For a second account, choose Add Account in `⌘ K`.
 
-Your sign-in is kept in the macOS Keychain. The list of your mail is kept in `~/.bloodhuman`, which only you can read.
+Your sign-in is kept in the macOS Keychain. The list of your mail is kept in `~/.bloodhuman`, in files only you can read.
 
 ## Build
 
-You need Blood 0.0.28 and Xcode's command line tools.
+[Get set up](#get-set-up) first. Then, from the top folder:
 
 ```sh
-mac/object.sh && mac/app.sh                # the smallest way: needs LLVM 19, makes mac/BloodHuman.app
 cd src
-blood build . --opt z --lto full -o bloodhuman   # the plain way
-blood test                                 # the checks
+blood build . --opt z --lto full -o bloodhuman
+./bloodhuman       # starts it
+blood test         # the checks
+```
+
+The numbers above are from the smallest build, which makes a real app. It also needs `brew install llvm@19`. From the top folder:
+
+```sh
+mac/object.sh && mac/app.sh && open mac/BloodHuman.app
 ```
 
 ## How it stays small
@@ -145,7 +168,7 @@ blood test                                 # the checks
 
 ## What it does not do yet
 
-No send later, no more than two accounts, and no VoiceOver support for the list.
+No send later, no more than two accounts, no Gmail drafts (a draft lives only until you quit), no reading all your mail offline, and no VoiceOver support for the list.
 
 ## Questions people ask
 
@@ -162,7 +185,7 @@ Only to Google, where it already lives. The app talks straight to Gmail and Goog
 Not inside the app. Claude wrote the code, and I told it what I wanted. Nothing in the app reads your mail with a model.
 
 **What's missing?**
-Send later, more than two accounts, and VoiceOver support for the list. There is no ready-made download yet, and it only runs on a Mac with macOS 15 or later.
+Send later, more than two accounts, Gmail drafts, reading all your mail offline, and VoiceOver support for the list. There is no ready-made download yet, and it needs a Mac with Apple silicon and macOS 15 or later.
 
 ## Thanks
 
@@ -172,10 +195,7 @@ Made by Open Hearth Labs LLC. Apache-2.0.
 
 ## Who did this
 
-<table>
-<tr>
-<td width="200"><a href="https://iamjustinwinter.com/"><img src="docs/justin.jpg" width="180" alt="Justin Winter"></a></td>
-<td>
+<a href="https://iamjustinwinter.com/"><img src="docs/justin.jpg" width="140" alt="Justin Winter"></a>
 
 Hi, I'm [Justin Winter](https://iamjustinwinter.com/). I build stuff on the side and write about pretty much all of it.
 
@@ -189,6 +209,3 @@ Hi, I'm [Justin Winter](https://iamjustinwinter.com/). I build stuff on the side
 
 If this made you smile, hit the star. I'm going to be checking that number way too much.
 
-</td>
-</tr>
-</table>

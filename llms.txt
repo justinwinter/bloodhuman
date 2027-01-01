@@ -2,7 +2,7 @@
 
 > BloodHuman is a 0.8 MB, keyboard-first Gmail and Google Calendar app for the Mac, written in the Blood language. It is free and open source (Apache 2.0). Its look and shortcuts follow Superhuman. It is not affiliated with Superhuman or Google.
 
-Justin Winter made it over the 2026 holidays, with Claude writing the code. The publisher is Open Hearth Labs LLC. It needs macOS 15 or later. For now you build it from source, and you make your own Google Cloud key, which takes about 10 minutes. A demo mode with made-up mail needs no key and no account.
+Justin Winter made it over the 2026 holidays, with Claude writing the code. The publisher is Open Hearth Labs LLC. It needs a Mac with Apple silicon and macOS 15 or later. For now you build it from source, and you make your own Google Cloud key, which takes about 10 minutes. A demo mode with made-up mail needs no key and no account.
 
 ## Measured against Superhuman
 
@@ -19,6 +19,7 @@ One MacBook Pro with an M4 Pro, 31 Dec 2026.
 Caveats:
 
 - BloodHuman's key presses were timed on made-up demo mail and Superhuman's on real mail, and the methods differ. Treat that row as rough.
+- With a mail with layout open, BloodHuman uses about 71 MB.
 - One Mac, one day, one inbox.
 - Superhuman does much more (AI, teams, more accounts, full offline mail), and some of its memory pays for that.
 - Superhuman costs $40 a month when billed monthly, so $480 a year; billed annually it is $396. That is the Business plan, from https://superhuman.com/mail/pricing, 31 Dec 2026.
@@ -32,7 +33,7 @@ Caveats:
 
 ## What it does not do yet
 
-No send later, no more than two accounts, no VoiceOver support for the list, no ready-made download.
+No send later, no more than two accounts, no Gmail drafts (a draft lives only until you quit), no reading all your mail offline, and no VoiceOver support for the list. No ready-made download.
 
 ## Links
 
