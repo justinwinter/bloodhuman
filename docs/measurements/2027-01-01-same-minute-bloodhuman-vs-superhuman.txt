@@ -1,0 +1,32 @@
+# The 'same Mac, same inbox, same minute' reading: BloodHuman (kit10, real inbox, about 30 minutes after start) and Superhuman's nine processes in one command, about 00:31Z on 1 Jan 2027 (19:31 on 31 Dec in New York). Verbatim. Per-process Superhuman footprints sum to 119+3+127+12+182+30+30+993+24 = about 1,520 MB. BloodHuman: 33 MB, 1 process, 0 child processes. The WebKit lines are the Mac's own shared helper services (parent pid 1), not BloodHuman's.
+
+$ pid=17868; stat -f "mail=%zB" ~/.bloodhuman/mail; ps -p $pid -o etime=,rss=,cputime=; footprint $pid | grep -m1 "phys_footprint:"; echo kids=$(pgrep -P $pid | wc -l); ps -axo pid,ppid,comm | grep -iE "WebKit|com.apple.WebKit" | grep -v grep | head; a=$(ps -p $pid -o cputime=); sleep 30; b=$(ps -p $pid -o cputime=); echo cpu30 $a -> $b; ls ~/Library/Logs/DiagnosticReports 2>/dev/null | grep -ic bloodhuman; du -sk ~/Applications/BloodHuman.app | cut -f1; ls -l ~/Applications/BloodHuman.app/Contents/MacOS/bloodhuman | awk '{print $5}'; echo SH; for p in $(pgrep -f "/Applications/Superhuman.app"); do echo $p $(footprint $p 2>/dev/null | grep -m1 "phys_footprint:" | awk '{print $2,$3}'); done
+# run at time not logged (UTC); result logged n/a
+mail=651016B
+30:18  91216   0:09.50
+    phys_footprint: 33 MB
+kids= 0
+ 1202     1 /System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.WebContent.xpc/Contents/MacOS/com.apple.WebKit.WebContent
+ 1222     1 /System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.Networking.xpc/Contents/MacOS/com.apple.WebKit.Networking
+ 1301     1 /System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.Networking.xpc/Contents/MacOS/com.apple.WebKit.Networking
+ 5977     1 /System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.GPU.xpc/Contents/MacOS/com.apple.WebKit.GPU
+ 5978     1 /System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.WebContent.xpc/Contents/MacOS/com.apple.WebKit.WebContent
+18115     1 /System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.GPU.xpc/Contents/MacOS/com.apple.WebKit.GPU
+18116     1 /System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.WebContent.xpc/Contents/MacOS/com.apple.WebKit.WebContent
+18117     1 /System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.Networking.xpc/Contents/MacOS/com.apple.WebKit.Networking
+25973     1 /System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.GPU.xpc/Contents/MacOS/com.apple.WebKit.GPU
+65643     1 /System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.GPU.xpc/Contents/MacOS/com.apple.WebKit.GPU
+0
+760
+766720
+SH
+45393 119 MB
+45424 3009 KB
+45425 127 MB
+45426 12 MB
+45433 182 MB
+45437 30 MB
+45438 30 MB
+45439 993 MB
+45473 24 MB
+

@@ -1,0 +1,53 @@
+# `bloodhuman --demo --time` (made-up demo mail), verbatim. The README figure 1.4 ms (slowest 2.9) is the kit10 run logged 2027-01-01T03:33Z (22:33 on 31 Dec in New York); kit11/kit13 runs are below for comparison. Other builds' runs were 1.25 to 1.9 ms depending on machine load.
+
+$ P=$(cat /tmp/kp/port); osascript -e 'tell application "Superhuman" to quit'; for i in $(seq 1 20); do pgrep -f "/Applications/Superhuman.app" >/dev/null || break; sleep 1; done; open -a Superhuman; sleep 8; echo procs=$(pgrep -f "/Applications/Superhuman.app" | wc -l) debugflag=$(ps -axo args | grep -c "[r]emote-debugging-port"); curl -s -m2 http://127.0.0.1:$P/json/version -o /dev/null -w "port=%{http_code}\n"; cd ~/Documents/Claude/bmail-comps/kit10/kit10 && BloodHuman.app/Contents/MacOS/bloodhuman --demo --time 2>&1 | head -30
+# run at 2027-01-01T03:33:03.628Z (UTC)
+procs= 10 debugflag=0
+port=000
+Window made: 311180 us
+First picture: 338948 us
+Next thread: 1412 us, slowest 2904 us
+Open a thread: 1597 us, slowest 89020 us
+Mark done: 1136 us, slowest 1547 us
+
+$ cd ~/Documents/Claude/bmail-comps/kit11/kit11 && BloodHuman.app/Contents/MacOS/bloodhuman --demo --time 2>&1 | head -8; out=$(../../tools/firstwin BloodHuman.app/Contents/MacOS/bloodhuman --dark); echo $out; pid=${out%% *}; sleep 12; echo "list 12s: $(footprint $pid | grep -m1 phys_footprint:) rss=$(ps -p $pid -o rss= | tr -d ' ')KB"; a=$(ps -p $pid -o cputime=|tr -d ' '); sleep 30; b=$(ps -p $pid -o cputime=|tr -d ' '); echo "cpu30 $a->$b"; kill $pid; out=$(../../tools/firstwin BloodHuman.app/Contents/MacOS/bloodhuman --dark --keys '\r'); pid=${out%% *}; sleep 12; echo "thread: $(footprint $pid | grep -m1 phys_footprint:) rss=$(ps -p $pid -o rss= | tr -d ' ')KB"; kill $pid; pgrep -fl "kit11" | head -2
+# run at time not logged (UTC)
+Window made: 411449 us
+First picture: 461913 us
+Next thread: 1481 us, slowest 3051 us
+Open a thread: 1535 us, slowest 54276 us
+Mark done: 1220 us, slowest 1700 us
+82460 32162 251.2
+list 12s:     phys_footprint: 27 MB rss=81472KB
+cpu30 0:00.23->0:00.25
+thread:     phys_footprint: 36 MB rss=100224KB
+
+$ cd ~/Documents/Claude/bmail-comps && B=$PWD/kit13/kit13/BloodHuman.app/Contents/MacOS/bloodhuman; echo "--- check"; timeout 60 $B --check 2>&1 | cut -c1-120 | head -14; echo "--- time"; timeout 40 $B --demo --time 2>&1 | cut -c1-120 | head -10
+shot(){ o=$(timeout 25 tools/firstwin $B --demo $1 --keys $'\t\r'); pid=${o%% *}; wid=$(echo $o|awk '{print $2}'); sleep 5; screencapture -x -o -l$wid /tmp/kp/p13/$2.png; kill $pid; sleep 1; }; shot --dark nd; shot --light nl
+echo "--- draft quit (signed)"; o=$(timeout 25 tools/firstwin $B --demo --keys $'x@x.example\tSub\tSecret body'); P=${o%% *}; sleep 3; /tmp/kp/q2 $P quit; sleep 3; kill -0 $P 2>/dev/null && echo "alive yes" || echo "alive NO"; kill $P 2>/dev/null
+# run at 2027-01-01T04:18:29.278Z (UTC)
+--- check
+list: status 200, 37565 bytes
+profile: 200
+labels: 200
+threads?maxResults=1&fields=resultSizeEstimate: 200
+messages?maxResults=1&fields=resultSizeEstimate: 200
+settings/sendAs: 200
+threads: 500
+batch: status 200, 78300 bytes
+  200 887 bytes, messages 1, flags 197
+  200 1005 bytes, messages 1, flags 197
+  200 1096 bytes, messages 1, flags 164
+  200 860 bytes, messages 1, flags 197
+  200 901 bytes, messages 1, flags 133
+  200 886 bytes, messages 1, flags 132
+--- time
+Window made: 169265 us
+First picture: 196211 us
+Next thread: 1378 us, slowest 7638 us
+Open a thread: 1556 us, slowest 27127 us
+Mark done: 1225 us, slowest 1654 us
+--- draft quit (signed)
+quit true
+alive yes
+

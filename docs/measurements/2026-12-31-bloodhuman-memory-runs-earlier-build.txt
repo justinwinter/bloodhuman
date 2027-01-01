@@ -1,0 +1,123 @@
+# Earlier BloodHuman build (commit 774bb3a, 535,216-byte program), 31 Dec 2026 about 15:21 New York, --demo, footprint and ps. Verbatim. Not the launch build.
+commit 774bb3a; binary 535216 bytes; app 532 KB
+===== BH MEM RUN 1 pid=92893 first_window_ms=318.7
+-- t+10s
+rss_KB,cpu%,time:  91280   0.2   0:00.20
+======================================================================
+    ---        ---          ---        ---    ---
+  12 MB        0 B          0 B         13    Malloc Small
+6624 KB        0 B          0 B          7    IOSurface
+1770 KB        0 B          0 B       1003    __DATA_DIRTY
+1491 KB        0 B          0 B       1021    __DATA
+1264 KB        0 B          0 B         12    Malloc Metadata
+1120 KB        0 B          0 B          6    CoreUI Image Data
+ 657 KB        0 B          0 B          1    page table
+Physical footprint:         27.2M
+-- t+40s
+rss_KB,cpu%,time:  88288   0.4   0:00.31
+======================================================================
+    ---        ---          ---        ---    ---
+  12 MB        0 B        32 KB         13    Malloc Small
+6624 KB        0 B          0 B          7    IOSurface
+1770 KB        0 B          0 B       1003    __DATA_DIRTY
+1491 KB        0 B          0 B       1021    __DATA
+1264 KB        0 B          0 B         12    Malloc Metadata
+1120 KB        0 B          0 B          6    CoreUI Image Data
+ 657 KB        0 B          0 B          1    page table
+Physical footprint:         27.2M
+-- cputime t+10s=  0:00.20 t+40s=  0:00.31 (30 s idle)
+===== BH MEM RUN 2 pid=93117 first_window_ms=186.1
+-- t+10s
+rss_KB,cpu%,time:  91200   0.1   0:00.16
+======================================================================
+    ---        ---          ---        ---    ---
+  12 MB        0 B          0 B         14    Malloc Small
+6624 KB        0 B          0 B          6    IOSurface
+1770 KB        0 B          0 B       1003    __DATA_DIRTY
+1491 KB        0 B          0 B       1021    __DATA
+1280 KB        0 B          0 B         12    Malloc Metadata
+1120 KB        0 B          0 B          6    CoreUI Image Data
+ 641 KB        0 B          0 B          1    page table
+Physical footprint:         27.5M
+-- t+40s
+rss_KB,cpu%,time:  91376   0.0   0:00.28
+======================================================================
+    ---        ---          ---        ---    ---
+  12 MB        0 B          0 B         14    Malloc Small
+6624 KB        0 B          0 B          6    IOSurface
+1770 KB        0 B          0 B       1003    __DATA_DIRTY
+1491 KB        0 B          0 B       1021    __DATA
+1280 KB        0 B          0 B         12    Malloc Metadata
+1120 KB        0 B          0 B          6    CoreUI Image Data
+ 641 KB        0 B          0 B          1    page table
+Physical footprint:         27.7M
+-- cputime t+10s=  0:00.16 t+40s=  0:00.28 (30 s idle)
+===== BH MEM RUN 3 pid=93344 first_window_ms=193.2
+-- t+10s
+rss_KB,cpu%,time:  90960   0.2   0:00.16
+======================================================================
+    ---        ---          ---        ---    ---
+  11 MB        0 B          0 B         14    Malloc Small
+6624 KB        0 B          0 B          6    IOSurface
+1770 KB        0 B          0 B       1003    __DATA_DIRTY
+1491 KB        0 B          0 B       1021    __DATA
+1280 KB        0 B          0 B         12    Malloc Metadata
+1120 KB        0 B          0 B          6    CoreUI Image Data
+ 657 KB        0 B          0 B          1    page table
+Physical footprint:         27.3M
+-- t+40s
+rss_KB,cpu%,time:  91168   0.1   0:00.29
+======================================================================
+    ---        ---          ---        ---    ---
+  11 MB        0 B        32 KB         14    Malloc Small
+6624 KB        0 B          0 B          6    IOSurface
+1770 KB        0 B          0 B       1003    __DATA_DIRTY
+1491 KB        0 B          0 B       1021    __DATA
+1280 KB        0 B          0 B         12    Malloc Metadata
+1120 KB        0 B          0 B          6    CoreUI Image Data
+ 657 KB        0 B          0 B          1    page table
+Physical footprint:         27.4M
+-- cputime t+10s=  0:00.16 t+40s=  0:00.29 (30 s idle)
+== --time 1
+Window made: 128756 us
+First picture: 148268 us
+Next thread: 1468 us, slowest 2579 us
+Open a thread: 1745 us, slowest 20832 us
+Mark done: 1504 us, slowest 2341 us
+== --time 2
+Window made: 96857 us
+First picture: 118416 us
+Next thread: 1561 us, slowest 3018 us
+Open a thread: 1779 us, slowest 9786 us
+Mark done: 1533 us, slowest 2174 us
+== --time 3
+Window made: 108722 us
+First picture: 128250 us
+Next thread: 1471 us, slowest 2904 us
+Open a thread: 1564 us, slowest 9290 us
+Mark done: 1385 us, slowest 2442 us
+== alternating starts (ms)
+BH 1: 191.9
+OH 1: 420.1
+BH 2: 199.5
+OH 2: 335.7
+BH 3: 209.0
+OH 3: 340.4
+BH 4: 181.8
+OH 4: 334.2
+BH 5: 192.9
+OH 5: 352.5
+shot a_to wid=22753
+shot b_subject wid=22766
+shot b_body wid=22781
+shot c_xyz wid=22799
+shot list wid=22812
+shot done wid=22818
+shot snooze wid=22827
+shot reader wid=22833
+shot reply wid=22842
+shot palette wid=22852
+shot palette2 wid=22863
+shot search wid=22879
+shot compose wid=22890
+ALLDONE

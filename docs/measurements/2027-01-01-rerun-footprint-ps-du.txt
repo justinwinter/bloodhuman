@@ -1,0 +1,50 @@
+# Fresh re-run, 2027-01-01T04:34Z (local 2026-12-31T23:34-0500). Mac: Apple M4 Pro, 24 GB, macOS 27.4. BloodHuman kit13 installed build, signed in on a real inbox, idle. Superhuman was already running and was not touched.
+# Commands are printed before each result. Home folder shown as ~, user name as USER.
+
+$ sw_vers; sysctl -n machdep.cpu.brand_string; sysctl -n hw.memsize
+ProductName:		macOS ProductVersion:		27.4 BuildVersion:		26D5036g 
+Apple M4 Pro
+25769803776
+
+$ ls -l ~/Applications/BloodHuman.app/Contents/MacOS/bloodhuman   # program size in bytes
+816304 bytes
+$ du -sk ~/Applications/BloodHuman.app
+824 KB
+$ du -sk /Applications/Superhuman.app
+316964 KB
+$ du -sk ~/Library/Application\ Support/Superhuman   # Superhuman data
+2056564 KB
+$ ls -l ~/.bloodhuman/mail   # BloodHuman mail store, bytes
+660656 bytes
+
+$ ps -axo pid,rss,cputime,command | grep BloodHuman.app   # process count and RSS (KB)
+89500  38480   0:05.66 ~/Applications/BloodHuman.app/Contents/MacOS/bloodhuman
+BloodHuman processes:        1
+$ footprint <pid>   # phys_footprint
+    phys_footprint: 34 MB
+# WebKit helpers owned by BloodHuman (children):  0
+$ idle CPU over 30 s (ps cputime before -> after)
+  0:05.66 ->   0:05.70
+
+$ ps -axo pid,rss,command | grep Superhuman.app   # Superhuman processes
+71392 91840 KB RSS
+71395 4352 KB RSS
+71396 22800 KB RSS
+71397 36656 KB RSS
+71402 87664 KB RSS
+71412 21456 KB RSS
+71413 22960 KB RSS
+71414 73696 KB RSS
+71455 22768 KB RSS
+Superhuman processes:        9
+$ for p in $(pgrep -f /Applications/Superhuman.app); do footprint $p | grep -m1 phys_footprint:; done
+71392 113 MB
+71395 3041 KB
+71396 124 MB
+71397 12 MB
+71402 141 MB
+71412 27 MB
+71413 27 MB
+71414 943 MB
+71455 23 MB
+Superhuman total footprint: 1413 MB

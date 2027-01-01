@@ -1,6 +1,13 @@
 #!/bin/bash
 # Compile BloodHuman to one small Mac object, mac/bloodhuman.o. Needs Blood 0.0.28 and LLVM 19. Runs on Linux or a Mac.
 set -euo pipefail
+# Homebrew's llvm@19 has the same tools without the -19 in their names.
+if ! command -v llvm-link-19 >/dev/null; then
+  llvm=$(brew --prefix llvm@19)/bin
+  llvm-link-19() { "$llvm/llvm-link" "$@"; }
+  opt-19() { "$llvm/opt" "$@"; }
+  clang-19() { "$llvm/clang" "$@"; }
+fi
 cd "$(dirname "$0")/../src"
 out=$(mktemp -d)
 trap 'rm -r "$out"' EXIT

@@ -1,0 +1,15 @@
+# Superhuman key-press timing. Verbatim output of `node superhuman-key-timing-script.mjs <debug port>`, logged 2027-01-01T03:32:58Z (22:32 on 31 Dec in New York).
+# How: Superhuman was restarted once with Chrome's remote debugging port on localhost (with the owner's approval), the script pressed ArrowDown 20 times then ArrowUp 20 times, 500 ms apart, through the Chrome DevTools Protocol (Input.dispatchKeyEvent), on a real inbox. It reads back only numbers: page text, titles and addresses were never read. Afterwards Superhuman was quit and reopened normally, and the debug port was confirmed closed.
+# The first 3 presses are skipped. "page [width, element count, hasFocus]" lines are the scan for the main window (the second one, 1440 wide, is the mail UI).
+# The per-press list was NOT saved; only these summary lines were printed. Nothing was kept beyond them.
+
+page [1728,47,false]
+page [1440,2350,false]
+page [1728,47,false]
+page [666,7,false]
+rAF per second 122
+presses seen 40 (skipped first 3)
+handlers done: n=37 median 21.4 p95 27.0 worst 27.6 ms
+after drawing: n=37 median 25.4 p95 35.9 worst 42.7 ms
+mutations per press: min 21 median 21 max 78 zero-mutation presses 0
+Event Timing (>=16 ms only): recorded 40 of 40 presses; n=40 median 40.0 p95 56.0 worst 80.0 ms

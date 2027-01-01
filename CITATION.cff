@@ -1,0 +1,20 @@
+cff-version: 1.2.0
+message: If you write about BloodHuman or use its numbers, please cite it like this.
+title: BloodHuman
+abstract: A 0.8 MB keyboard-first Gmail and Google Calendar app for the Mac, written in Blood. Free and open source.
+type: software
+authors:
+  - family-names: Winter
+    given-names: Justin
+    affiliation: Open Hearth Labs LLC
+    website: https://iamjustinwinter.com/
+repository-code: https://github.com/justinwinter/bloodhuman
+license: Apache-2.0
+version: 0.1.0
+date-released: "2027-01-01"
+keywords:
+  - gmail
+  - google-calendar
+  - email-client
+  - macos
+  - blood-lang
