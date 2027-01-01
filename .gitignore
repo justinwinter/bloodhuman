@@ -1,6 +1,9 @@
+# Builds
 *.o
 mac/BloodHuman.app/
-/bloodhuman
-/target/
-.DS_Store
+src/bloodhuman
+src/target/
+
+# Yours, never shared
 client.json
+.DS_Store

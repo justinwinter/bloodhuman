@@ -1,7 +1,7 @@
 #!/bin/bash
 # Compile BloodHuman to one small Mac object, mac/bloodhuman.o. Needs Blood 0.0.28 and LLVM 19. Runs on Linux or a Mac.
 set -euo pipefail
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../src"
 out=$(mktemp -d)
 trap 'rm -r "$out"' EXIT
 blood build main.blood --target macos-arm64 --emit ir -o "$out/ir"
@@ -12,5 +12,5 @@ sed -i.bak -E 's/^(@\.fn_[0-9a-f]+ = .*constant) \[[0-9]+ x i8\] c"[^"]*"/\1 [1 
 opt-19 -internalize-public-api-list=main,_main -force-attribute=minsize -force-attribute=optsize \
   -force-attribute=nounwind -force-remove-attribute=uwtable \
   -passes='internalize,globaldce,forceattrs,default<Oz>,mergefunc,default<Oz>' "$out/all.ll" -o "$out/small.bc"
-clang-19 --target=arm64-apple-macosx15.0 -mcpu=apple-m1 -Oz -Wno-override-module -c "$out/small.bc" -o mac/bloodhuman.o
-ls -l mac/bloodhuman.o
+clang-19 --target=arm64-apple-macosx15.0 -mcpu=apple-m1 -Oz -Wno-override-module -c "$out/small.bc" -o ../mac/bloodhuman.o
+ls -l ../mac/bloodhuman.o

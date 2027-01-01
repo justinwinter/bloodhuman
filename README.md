@@ -45,7 +45,7 @@ I'm not a software engineer. This got out of hand.
 
 <img src="docs/free.jpg" width="900" alt="BloodHuman: $0. Free, open source">
 
-Superhuman does a lot more than this does, and some of that memory pays for it. The fine print is in [RESULTS.md](RESULTS.md).
+Superhuman does a lot more than this does, and some of that memory pays for it. The fine print is in [RESULTS.md](docs/RESULTS.md).
 
 ## The facts
 
@@ -58,7 +58,7 @@ A tiny, keyboard-first Gmail and Google Calendar app for the Mac. The screens, k
 | Processes | 1 | 9 |
 | Price | $0 | $480 a year, Business plan billed monthly |
 
-How these were measured, and what they do not show, is in [RESULTS.md](RESULTS.md).
+How these were measured, and what they do not show, is in [RESULTS.md](docs/RESULTS.md).
 
 ## What it does
 
@@ -95,7 +95,7 @@ Rest the mouse on anything to see its key.
 ## Try it without an account
 
 ```sh
-blood run . -- --demo
+cd src && blood run . -- --demo
 ```
 
 That opens a made-up mailbox. Nothing in it is real and nothing is sent.
@@ -117,9 +117,10 @@ Your sign-in is kept in the macOS Keychain. The list of your mail is kept in `~/
 You need Blood 0.0.28 and Xcode's command line tools.
 
 ```sh
-blood build . --opt z --lto full -o bloodhuman   # the plain way
-blood test                                  # the checks
 mac/object.sh && mac/app.sh                # the smallest way: needs LLVM 19, makes mac/BloodHuman.app
+cd src
+blood build . --opt z --lto full -o bloodhuman   # the plain way
+blood test                                 # the checks
 ```
 
 ## How it stays small
