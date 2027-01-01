@@ -75,7 +75,7 @@ test "a signature and a forwarded page go out as text and as a page" {
 test "a page keeps its layout and loses what watches or runs" {
     assert has_layout("<p>x</p><IMG src=a>") && !has_layout("<div>x<br></div>")
     let t = clean_html("<style>p{}</style><p title=\"a>b\">x</p><script>bad()</script><img src=t width=1 height='1'><img src=w width=100 height=1><img src=u width=100 height=10><img src=v style='display: none'><meta http-equiv=refresh content=1><iframe src=q>z</iframe>end")
-    assert t == "<style>p{}</style><p title=\"a>b\">x</p><img src=u width=100 height=10>end"
+    assert t == "<style>p{}</style><p title=\"a&gt;b\">x</p><img src=u width=100 height=10>end"
     assert put_picture("<img src=\"cid:a1\">", "a1", "image/png", [0u8, 0u8, 0u8]) == "<img src=\"data:image/png;base64,AAAA\">"
     assert hear_page("h7 120", 7) is .High(_) && hear_page("h6 120", 7) is .Nothing && hear_page("g7.1 https://a.example/x y", 7) is .Went { .. }
     assert !html_text("a&#2;https://evil.example&#3;good&#4;").contains("\u{2}")
@@ -160,7 +160,7 @@ test "pictures nobody can see are left out" {
     for t in ["<img src=x width=20 height=20>", "<img src=x width=\"100%\" style=\"height:auto;opacity:0.5;margin-left:-20px\">", "<img src=x data-height=1 alt='width=1'>"] { assert clean_html(t) == t }
     assert clean_html("<div style=\"display:none\"><div><img src=x></div><img src=y>t</div><img src=z>") == "<div style=\"display:none\"><div></div>t</div><img src=z>"
     // A quote in the wrong place does not hide a picture from this.
-    assert clean_html("<p a=b\"><img src=x width=1><p c=\"d\">") == "<p a=b\"><p c=\"d\">" && clean_html("1 < 2 <img src=x width=1>") == "1 < 2 "
+    assert clean_html("<p a=b\"><img src=x width=1><p c=\"d\">") == "<p a=b\"><p c=\"d\">" && clean_html("1 < 2 <img src=x width=1>") == "1 &lt; 2 "
     assert clean_html("<!--><img src=x width=1>t") == "t"
 }
 
@@ -200,4 +200,31 @@ test "broken mail never traps" {
         for p in split_list(header_text(t.replace("é", "e"), true)) { let _ = mailbox(p) }
         for e in ["é", "<i", "url(é", "\"é"] { let _ = (clean_html("${t}${e}"), scrub_css("${t}${e}"), html_text("${t}${e}")) }
     }
+}
+
+test "a mail cannot smuggle a tag past the cleaning" {
+    let go = "<meta http-equiv=refresh content='0;url=http://127.0.0.1:8124/evil'>"
+    for raw in ["xmp", "noembed", "noframes", "plaintext", "listing", "noscript", "template", "svg", "math", "textarea", "title", "iframe"] {
+        assert clean_html("a<${raw}><a title=\"</${raw}>${go}\"></a>b") == "a\"></a>b"
+        assert clean_html("a<${raw} x=1><a title=\"${go}\">") == "a"
+    }
+    // A tag in a value stays a value, however a browser comes to read it.
+    assert clean_html("<a title=\"${go}<title>g1.1 https://a.example/</title>\">b</a>") == "<a title=\"&lt;meta http-equiv=refresh content='0;url=http://127.0.0.1:8124/evil'&gt;&lt;title&gt;g1.1 https://a.example/&lt;/title&gt;\">b</a>"
+    assert clean_html("<b x='<base href=q><form><iframe>'>y</b z=\"${go}\">") == "<b x='&lt;base href=q&gt;&lt;form&gt;&lt;iframe&gt;'>y</b>"
+    // What is left around something taken out does not become a tag.
+    assert clean_html("<<!-- -->meta http-equiv=refresh content=1>") == "&lt;meta http-equiv=refresh content=1>"
+    assert clean_html("<<script></script>xmp>") == "&lt;xmp>"
+    // A browser takes the quote into the name of the tag, and never closes one.
+    assert clean_html("<x-a=\"${go}\">t") == "t"
+    assert clean_html("<p a=\"><i style='color:red;background:url(//a.example/x)'>t") == "<p ><i style=\"color:red;background:url(data:,)\">t"
+    assert clean_html("t<a title=\"${go}").starts_with("t<a ") && !clean_html("t<a title=\"${go}").contains("<meta")
+    assert clean_html("<svg width=1/>t<svg viewBox='0 0 1 1'><a xlink:href='https://a.example/'><text>Open</text></a></svg>u") == "tu"
+    assert put_picture("<img src=cid:a>", "a", "image/x\"><meta", [1u8]) == "<img src=cid:a>"
+    // Styles that a browser does not take as styles.
+    assert clean_html("<style.x>${go}</style>t") == "</style>t" && clean_html("<style\"x>${go}</style>t") == "</style>t"
+    assert clean_html("<select><style></select><meta content=1></style>") == "<select><style>< /select>< meta content=1></style>"
+    assert clean_html("<style><!-- p{color:red} @media (width <= 9px){} --></style>") == "<style> p{color:red} @media (width <= 9px){} --></style>"
+    // An area of a picture is a link like any other.
+    let map = "<map name=m><area shape=rect coords='0,0,9,9' href='https://a.example/'></map><o:p>x</o:p>"
+    assert clean_html(map) == map && PAGE_SCRIPT.contains("closest('a[href],area[href]')")
 }

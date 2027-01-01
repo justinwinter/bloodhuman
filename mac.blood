@@ -52,6 +52,13 @@ pub extern service Mac {
     @objc("setLineSpacing:") fn spacing(p: Obj, n: f64)
     // The app and its events
     @objc("setActivationPolicy:") fn policy(app: Obj, p: i64) -> bool
+    // What the Mac asks the app
+    @objc_class("NSObject") fn object_class() -> Obj
+    fn new_class(above: Obj, name: std.ffi.CStr, extra: u64) -> Option<Obj> = "objc_allocateClassPair"
+    fn add_method(c: Obj, s: Sel, f: std.ffi.CFn<fn(Obj, Sel, Obj) -> u64>, types: std.ffi.CStr) -> bool = "class_addMethod"
+    @c_symbol("bloodhuman_may_quit") fn may_quit() -> std.ffi.CFn<fn(Obj, Sel, Obj) -> u64>
+    fn ready(c: Obj) = "objc_registerClassPair"
+    @objc("setDelegate:") fn answers(app: Obj, who: Obj)
     @objc("finishLaunching") fn launch(app: Obj)
     @objc("activateIgnoringOtherApps:") fn activate(app: Obj, yes: bool)
     @objc("nextEventMatchingMask:untilDate:inMode:dequeue:") fn next(app: Obj, mask: u64, until: Obj, mode: Obj, take: bool) -> Option<Obj>
@@ -62,6 +69,7 @@ pub extern service Mac {
     @objc_class("NSDate") fn date_class() -> Obj
     @objc("dateWithTimeIntervalSinceNow:") fn after(c: Obj, seconds: f64) -> Obj
     @objc("type") fn kind(e: Obj) -> u64
+    @objc("subtype") fn sub(e: Obj) -> i16
     @objc("window") fn window_of(e: Obj) -> Option<Obj>
     @objc("modifierFlags") fn flags(e: Obj) -> u64
     @objc("charactersIgnoringModifiers") fn chars(e: Obj) -> Option<Obj>
@@ -238,7 +246,25 @@ pub layer Bell.Mac: Bell needs { Cocoa } {
 }
 pub layer Bell.Quiet: Bell { fn ring() {} }
 
+/// The Dock, logging out and `quit app` end the app at once unless this says no (0). It asks the loop to close
+/// as Cmd Q does. That ends the program by itself, without coming by here.
+@c_fn("bloodhuman_may_quit") fn may_quit(_me: Obj, _how: Sel, app: Obj) -> u64 {
+    provide { Cocoa } {
+        Cocoa.post(app, Cocoa.note(Cocoa.event_class(), NOTE, Point { x: 0.0, y: 0.0 }, 0, 0.0, 0, .None, CLOSE, 0, 0), false)
+    }
+    0
+}
+/// Answer for the app. Nobody else holds on to the object, so it is never freed.
+fn guard_quit(app: Obj) needs { Mac, Cocoa } {
+    let .Some(c) = Mac.new_class(Mac.object_class(), c"BloodHumanApp", 0) else { return }
+    let _ = Mac.add_method(c, Cocoa.sel(c"applicationShouldTerminate:"), Mac.may_quit(), c"Q@:@")
+    Mac.ready(c)
+    Mac.answers(app, Mac.init(Mac.alloc(c)))
+}
+
 const NOTE: u64 = 15
+/// The kind of note that asks to close.
+const CLOSE: i16 = 1i16
 const UTF8: u64 = 4
 
 /// The layer that shows one tile, with a few small colour layers for its spots.
@@ -334,6 +360,7 @@ pub fn Desk.open(w: f32, h: f32) -> Desk needs { Mac, Cocoa } {
     with_ns("kCGColorSpaceSRGB") { n => rgb = Mac.named_space(n) }
     let d = Desk { app, win, root, mode: ns("kCFRunLoopDefaultMode"), gray: Mac.gray_space(), rgb, words: Mac.space_words(rgb), looks: [] }
     Mac.center(win)
+    guard_quit(app)
     Mac.launch(app)
     Mac.show(win, .None)
     Mac.activate(app, true)
@@ -942,6 +969,13 @@ const COMMAND: u64 = 0x100000
 fn Desk.take(mut d: Desk, mut s: State, e: Obj) -> bool needs { Mac, Cocoa } {
     let kind = Mac.kind(e)
     let ours = Mac.window_of(e) is .Some(w) && w == d.win
+    if kind == NOTE && Mac.sub(e) == CLOSE {
+        if s.screen == .Compose || s.panel is .Event | .Settings { d.pull(mut s) }
+        on(mut s, .Do(.Quit))
+        // There is something to ask or to wait for: show it, also when the window is in the Dock.
+        if !s.quit { Mac.show(d.win, .None); Mac.activate(d.app, true) }
+        return true
+    }
     if kind == NOTE || !ours { Mac.send(d.app, e); return kind == NOTE }
     match kind {
         // A key goes down.

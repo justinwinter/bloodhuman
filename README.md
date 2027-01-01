@@ -7,7 +7,7 @@
 
 **It's not Superhuman. It's BloodHuman.**
 
-I pay for a very good email app. One day I looked at what it was doing to my laptop: 310 MB on disk, 1.5 GB of memory and $40 a month, to show me a list of emails. So over the holidays I had Claude rebuild the part I use, in [Blood](https://blood-lang.org).
+I use a very good email app. One day I looked at what it was doing to my laptop: 310 MB on disk, 1.5 GB of memory and a $40 a month plan, to show me a list of emails. So over the holidays I had Claude rebuild the part I use, in [Blood](https://blood-lang.org).
 
 I'm not a software engineer. This got out of hand.
 

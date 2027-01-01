@@ -117,6 +117,17 @@ test "quitting sends what is waiting first" {
     assert quits(mut s, .Tick)
 }
 
+test "a quit from the Dock closes at once when nothing is open, and keeps a draft beside a mail on its way" {
+    let s = desk()
+    assert quits(mut s, .Do(.Quit))
+    let t = desk()
+    act(mut t, [.Compose])
+    t.draft.to = "a@b.example"
+    act(mut t, [.Send, .Compose])
+    on(mut t, .Body("words"))
+    assert !quits(mut t, .Do(.Quit)) && t.draft.body == "words" && t.outbox is .Some(_) && t.toast.contains("unsent draft")
+}
+
 test "reply pressed before the thread has loaded happens when it has" {
     let s = desk()
     act(mut s, [.Reply])
