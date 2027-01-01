@@ -8,6 +8,8 @@ I use a really good email app. Then I looked at what it was doing to my laptop: 
 
 I'm not a software engineer. This got way out of hand, haha.
 
+**[See it at bloodhuman.iamjustinwinter.com](https://bloodhuman.iamjustinwinter.com/).**
+
 **[Build from source for now](#get-set-up).** There is no ready-made download yet, because the app is not notarized by Apple. To use it with your own mail you also make a free [Google Cloud key](#use-it-with-google), which takes about 10 minutes. The [demo](#try-it-without-an-account) needs no key and no account.
 
 **[Not technical? Neither am I.](#not-technical)** Hand this page to your AI and let it do the setup.
