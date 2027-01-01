@@ -51,7 +51,9 @@ fn check(r: Resp) -> Option<Fault> {
     if r.status >= 200 && r.status < 300 { return .None }
     if r.status == 401 { return .Some(.SignIn) }
     if r.status == 429 || r.status >= 500 || (r.status == 403 && (r.body.contains("ateLimitExceeded"))) { return .Some(.Busy) }
-    .Some(.Refused { why: "error ${r.status}" })
+    // Google says why in words. They name the rule that was broken, never any mail.
+    let said = word(field(r.body, "error"), "message")
+    .Some(.Refused { why: if said.len > 0 { "${clip(said, 160)} (${r.status})" } else { "error ${r.status}" } })
 }
 
 pub fn whoami(token: str) -> Result<str, Fault> needs { Wire } {
@@ -76,11 +78,7 @@ pub fn list_page(token: str, query: str, page: str) -> Result<(Vec<(u64, u64)>, 
 /// Fetch up to `BATCH_SIZE` threads, headers only, in one request. The second list holds the ids
 /// Gmail was too busy to answer.
 pub fn fetch(token: str, ids: [u64], rules: Rules, all_of_it: bool) -> Result<(Vec<Thread>, Vec<u64>), Fault> needs { Wire } {
-    let body: str = ""
-    for id in ids {
-        body.push("--bloodhuman\r\nContent-Type: application/http\r\n\r\nGET /gmail/v1/users/me/threads/${hex_id(id)}?format=metadata&metadataHeaders=From&metadataHeaders=To&metadataHeaders=Cc&metadataHeaders=Subject&metadataHeaders=List-Unsubscribe&metadataHeaders=List-Id&fields=id,historyId,messages(id,labelIds,snippet,internalDate,payload/headers)\r\n\r\n")
-    }
-    body.push("--bloodhuman--\r\n")
+    let body = batch_body(ids)
     let r = Wire.call(Req { method: "POST", url: BATCH, bearer: token.clone(), kind: "multipart/mixed; boundary=bloodhuman", body })
     if check(r) is .Some(f) { return .Err(f) }
     let out: Vec<Thread> = []
@@ -95,11 +93,23 @@ pub fn fetch(token: str, ids: [u64], rules: Rules, all_of_it: bool) -> Result<(V
     .Ok((out, again))
 }
 
+fn batch_body(ids: [u64]) -> str {
+    let body: str = ""
+    for id in ids {
+        body.push("--bloodhuman\r\nContent-Type: application/http\r\n\r\nGET /gmail/v1/users/me/threads/${hex_id(id)}?format=metadata&metadataHeaders=From&metadataHeaders=To&metadataHeaders=Cc&metadataHeaders=Subject&metadataHeaders=List-Unsubscribe&metadataHeaders=List-Id&fields=id,historyId,messages(id,labelIds,snippet,internalDate,payload/headers)\r\n\r\n")
+    }
+    body.push("--bloodhuman--\r\n")
+    body
+}
+
 /// Split a batch answer into the status and body of each part.
 fn batch_parts(body: str) -> Vec<(u64, str)> {
     let out: Vec<(u64, str)> = []
-    let .Some(nl) = seek(body, "\n") else { return out }
-    let mark = body[0..nl].trim()
+    // Google starts with an empty line.
+    let .Some(top) = seek(body, "--") else { return out }
+    if body[0..top].trim().len > 0 { return out }
+    let .Some(nl) = seek(body[top..body.len], "\n") else { return out }
+    let mark = body[top..top + nl].trim()
     if !mark.starts_with("--") { return out }
     for part in std.text.split(body, mark) {
         let .Some(h) = seek(part, "HTTP/1.1 ") else { continue }
@@ -146,6 +156,7 @@ fn summary(c: str, rules: Rules, all_of_it: bool) -> Option<Thread> {
         if labeled(m, "STARRED") { t.flags = t.flags | STARRED }
         if labeled(m, "INBOX") { t.flags = t.flags | INBOX }
     }
+    if mail.len() == 1 && word(all[mail[0].a..mail[0].b], "id") == word(c, "id") { t.flags = t.flags | SOLO }
     let newest = all[mail[last?].a..mail[last?].b]
     t.ts = seconds(newest)
     t.snippet = unescape(word(newest, "snippet"))
@@ -166,10 +177,11 @@ fn summary(c: str, rules: Rules, all_of_it: bool) -> Option<Thread> {
     .Some(t)
 }
 
-/// Every message of a thread, oldest first.
-pub fn open_thread(token: str, id: u64) -> Result<Vec<Letter>, Fault> needs { Wire } {
-    let r = Wire.call(Req { url: "${API}/threads/${hex_id(id)}?format=full", bearer: token.clone() })
+/// Every message of a thread, oldest first. `solo` asks for the one message it is.
+pub fn open_thread(token: str, id: u64, solo: bool) -> Result<Vec<Letter>, Fault> needs { Wire } {
+    let r = Wire.call(Req { url: "${API}/${if solo { "messages" } else { "threads" }}/${hex_id(id)}?format=full", bearer: token.clone() })
     if check(r) is .Some(f) { return .Err(f) }
+    if solo { r.body = "{\"messages\":[${r.body}]}" }
     let all = field(r.body, "messages")
     let mail = items(all)
     if mail.len() == 0 { return .Err(.Refused { why: "a message BloodHuman cannot read" }) }

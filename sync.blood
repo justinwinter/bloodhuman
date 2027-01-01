@@ -6,7 +6,7 @@ pub enum Job {
     /// Compare the inbox with these history numbers and fetch what differs.
     Refresh { known: Vec<(u64, u64)> }
     Change { op: Op }
-    Open { id: u64 }
+    Open { id: u64, solo: bool = false }
     /// `page` is empty for the first fifty.
     Find { query: str, page: str }
     Send { mail: Outgoing }
@@ -30,9 +30,13 @@ pub enum News {
     /// Everything in the inbox now. `whole` is false when Gmail has more than was listed.
     Inbox { ids: Vec<u64>, whole: bool }
     Fresh { threads: Vec<Thread> }
+    /// So many threads are still to come.
+    Left { n: u64 }
     Synced
     Opened { id: u64, letters: Vec<Letter> }
     OpenFailed { id: u64, why: str }
+    /// Gmail asked for a pause.
+    OpenBusy { id: u64 }
     Found { query: str, ids: Vec<u64>, next: str, more: bool }
     Settled { op: Op }
     /// Gmail refused for good; the change has to be taken back.
@@ -55,6 +59,11 @@ fn tell(news: std.sync.Channel<News>, move n: News) needs { Bell } {
 
 const PAGES: u64 = 4
 
+/// Gmail lets an account spend 6000 units a minute, and a row of the list costs 40. The first hundred
+/// rows come at once and the rest a hundred a minute, which leaves a third for what the person does.
+const A_MINUTE: u64 = 100
+const MINUTE: u64 = 61_000_000_000
+
 /// The worker that owns the inbox and the changes. Changes go first, in the order they were made.
 pub fn keep_inbox(move s: Session, jobs: std.sync.Channel<Job>, news: std.sync.Channel<News>, dir: str, splits: Vec<Split>)
     needs { Wire, Bell, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random } {
@@ -65,6 +74,9 @@ pub fn keep_inbox(move s: Session, jobs: std.sync.Channel<Job>, news: std.sync.C
     let wanted: Vec<u64> = []
     let fetching = false
     let pause: u64 = 0
+    // Rows asked for since `since`.
+    let spent: u64 = 0
+    let since: u64 = 0
     while true {
         let idle = ops.len() == 0 && known is .None && !fetching
         if idle || pause > 0 {
@@ -113,6 +125,7 @@ pub fn keep_inbox(move s: Session, jobs: std.sync.Channel<Job>, news: std.sync.C
         if known is .Some(have) {
             learn_labels(mut rules, token)
             match list_inbox(token) {
+                .Err(.Busy) => { tell(news, .Trouble { why: Fault.Busy.say() }); pause = 20_000_000_000; continue }
                 .Err(f) => { if f is .SignIn { s.access = "" }; tell(news, .Trouble { why: f.say() }) }
                 .Ok(got) => {
                     let (now, whole) = got
@@ -130,20 +143,24 @@ pub fn keep_inbox(move s: Session, jobs: std.sync.Channel<Job>, news: std.sync.C
             continue
         }
         if wanted.len() == 0 { fetching = false; tell(news, .Synced); continue }
+        let clock = std.sys.Clock.now()
+        if clock >= since + MINUTE { since = clock; spent = 0 }
+        if spent >= A_MINUTE { pause = since + MINUTE - clock; continue }
         let n = std.num.min(BATCH_SIZE, wanted.len())
+        spent += n
         match fetch(token, wanted.view_of()[0..n], rules, false) {
             .Err(f) => {
                 if f is .SignIn { s.access = "" }
-                tell(news, .Trouble { why: f.say() })
-                if f is .Busy { pause = 5_000_000_000 } else { fetching = false }
+                if f is .Busy { spent = A_MINUTE } else { tell(news, .Trouble { why: f.say() }); fetching = false }
             }
             .Ok(got) => {
                 let (threads, again) = got
                 let rest = wanted.view_of()[n..wanted.len()].to_vec()
-                if again.len() > 0 { pause = 3_000_000_000 }
+                if again.len() > 0 { spent = A_MINUTE }
                 rest.append_copy(again)
                 wanted = move rest
                 tell(news, .Fresh { threads })
+                tell(news, .Left { n: wanted.len() })
             }
         }
     }
@@ -207,7 +224,7 @@ pub fn answer_person(move s: Session, jobs: std.sync.Channel<Job>, news: std.syn
         while at < todo.len() && todo[at] is .Open { .. } { at += 1 }
         if at == todo.len() {
             // Only threads to open: the newest one is the one on screen. Older ones than the last few are not needed any more.
-            while todo.len() > 5 { if todo[0] is .Open { id } { tell(news, .OpenFailed { id, why: "" }) }; let _ = try todo.remove(0) }
+            while todo.len() > 5 { if todo[0] is .Open { id, .. } { tell(news, .OpenFailed { id, why: "" }) }; let _ = try todo.remove(0) }
             at = todo.len() - 1
         }
         let job = todo[at].clone()
@@ -216,11 +233,11 @@ pub fn answer_person(move s: Session, jobs: std.sync.Channel<Job>, news: std.syn
         let got = s.token()
         let signed_out = false
         let answer: News = match move job {
-            .Open { id } => match got {
+            .Open { id, solo } => match got {
                 .Err(f) => .OpenFailed { id, why: say(f, mut signed_out) }
-                .Ok(token) => match open_thread(token, id) {
+                .Ok(token) => match open_thread(token, id, solo) {
                     .Ok(letters) => .Opened { id, letters }
-                    .Err(f) => .OpenFailed { id, why: say(f, mut signed_out) }
+                    .Err(f) => if f is .Busy { .OpenBusy { id } } else { .OpenFailed { id, why: say(f, mut signed_out) } }
                 }
             }
             .SignIn => { s = Session {}; continue }

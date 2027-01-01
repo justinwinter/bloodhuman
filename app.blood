@@ -124,6 +124,13 @@ pub struct State {
     reading: u64 = 0
     opened: Vec<Opened> = []
     asked: Vec<u64> = []
+    /// Threads of the inbox still to come in.
+    left: u64 = 0
+    /// How many threads were fetched ahead since `ahead_from`. Gmail allows an account only so much a minute.
+    ahead: u64 = 0
+    ahead_from: u32 = 0u32
+    /// When a thread Gmail had no time for is asked for again.
+    again_at: u32 = 0u32
     failed: str = ""
     quotes: bool = false
     /// Which letters of the open thread are unfolded, and which one the keys are on.
@@ -300,19 +307,26 @@ fn State.find_more(mut s: State) {
 
 /// Ask for the thread under the cursor before it is opened, so opening it is instant.
 fn State.prefetch(mut s: State) {
-    for step in 0..2u64 {
-        if s.cur + step < s.view.len() {
-            let r = s.store.rows[s.view[s.cur + step].to_u64()]
-            s.want(r)
-        }
-    }
+    for step in 0..2u64 { s.want_ahead(s.cur + step) }
+}
+
+const AHEAD: u64 = 16
+
+fn State.want_ahead(mut s: State, n: u64) {
+    if n >= s.view.len() { return }
+    let r = s.store.rows[s.view[n].to_u64()]
+    if s.now >= s.ahead_from + 60u32 { s.ahead_from = s.now; s.ahead = 0 }
+    if s.ahead >= AHEAD { return }
+    let before = s.asked.len()
+    s.want(r)
+    if s.asked.len() > before { s.ahead += 1 }
 }
 
 fn State.want(mut s: State, r: Row) {
     for o in s.opened { if o.id == r.id && o.hist == r.hist { return } }
     if !s.linked || has_id(s.asked, r.id) { return }
     s.asked.push(r.id)
-    s.person_jobs.push(.Open { id: r.id })
+    s.person_jobs.push(.Open { id: r.id, solo: r.has(SOLO) })
 }
 
 fn State.read_current(mut s: State) {
@@ -329,7 +343,7 @@ fn State.open_row(mut s: State, r: Row) {
     s.unfold()
     s.want(r)
     if r.has(UNREAD) { s.change(r.id, .Read) }
-    if s.cur + 1 < s.view.len() { let next = s.store.rows[s.view[s.cur + 1].to_u64()]; s.want(next) }
+    s.want_ahead(s.cur + 1)
 }
 
 /// Open the last letter of the thread and fold the rest.
@@ -729,6 +743,10 @@ pub fn on(mut s: State, move msg: Msg) {
             if s.hint is .Some(_) && s.now >= s.hint_until { s.hint = .None }
             if s.toast.len > 0 && s.now >= s.toast_until { s.toast = "" }
             // Not only when linked: a start without a network has to try again by itself.
+            if s.again_at > 0u32 && s.now >= s.again_at {
+                s.again_at = 0u32
+                if s.screen == .Reader { if s.store.find(s.reading) is .Some(i) { let r = s.store.rows[i]; s.want(r) } }
+            }
             if s.sign_in == .No && !s.busy && s.now >= s.synced + 30u32 { s.refresh() }
         }
     }
@@ -1028,7 +1046,8 @@ pub fn State.hear(mut s: State, move news: News) {
             s.follow(was)
             if s.screen == .Reader { if s.store.find(s.reading) is .Some(i) { let r = s.store.rows[i]; s.want(r) } }
         }
-        .Synced => { s.busy = false; s.synced = s.now; s.trouble = ""; s.unpark(); s.save = true; if s.screen == .List { s.prefetch() } }
+        .Left { n } => { s.left = n; if n > 0 { s.trouble = ""; s.save = true } }
+        .Synced => { s.busy = false; s.left = 0; s.synced = s.now; s.trouble = ""; s.unpark(); s.save = true; if s.screen == .List { s.prefetch() } }
         .Opened { id, letters } => {
             s.asked.retain { a => a != id }
             // The same text again must not send a reader back to the top of the page.
@@ -1043,6 +1062,7 @@ pub fn State.hear(mut s: State, move news: News) {
             s.opened.push(Opened { id, hist, letters })
             if id == s.reading { s.failed = ""; if !same { s.layout = true; s.unfold() } }
         }
+        .OpenBusy { id } => { s.asked.retain { a => a != id }; if id == s.reading { s.again_at = s.now + 4u32 } }
         .OpenFailed { id, why } => {
             s.asked.retain { a => a != id }
             if id != s.reading { return }
@@ -1089,7 +1109,7 @@ pub fn State.hear(mut s: State, move news: News) {
             s.toast = move why; s.offer = false
             s.toast_until = s.now + 30u32
         }
-        .Trouble { why } => { s.trouble = move why; s.busy = false; s.synced = s.now }
+        .Trouble { why } => { s.trouble = move why; s.busy = false; s.left = 0; s.synced = s.now }
     }
 }
 

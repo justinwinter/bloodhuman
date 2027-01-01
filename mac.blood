@@ -957,8 +957,13 @@ fn Desk.take(mut d: Desk, mut s: State, e: Obj) -> bool needs { Mac, Cocoa } {
         // The mouse goes down.
         1 => {
             let at = Mac.where(e)
-            let m = click(s, at.x.to_f32(), s.h - at.y.to_f32())
+            let (x, y) = (at.x.to_f32(), s.h - at.y.to_f32())
+            // Programs that click for people may first click beside the window. That is not a click on anything.
+            if x < 0.0 || y < 0.0 || x > s.w || y > s.h { Mac.send(d.app, e); return false }
             // Text can also come from the menus, dictation or the spelling fixes, without a key.
+            // What is in the lists follows from it, so that comes first there.
+            if s.panel is .Palette | .Snooze { d.pull(mut s) }
+            let m = click(s, x, y)
             if s.screen == .Compose || s.panel is .Event | .Settings { d.pull(mut s) }
             if Mac.is_key(d.win) && move m is .Some(msg) { on(mut s, move msg); return true }
             Mac.send(d.app, e)

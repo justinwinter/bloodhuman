@@ -16,6 +16,7 @@ pub fn main() -> u8 {
             if a == "--dark" { look = .Dark }
             if a == "--light" { look = .Light }
             if a == "--time" { demo = true; time = true }
+            if a == "--check" { check_google(); return 0u8 }
             if a == "--help" { let _ = try std.sys.Stdio.write_out(USAGE); return 0u8 }
         }
         let born = std.sys.Clock.now()
@@ -38,6 +39,38 @@ pub fn main() -> u8 {
         Cocoa.pool_pop(move pool)
         if time { return time_keys(mut d, mut s, born) }
         live(mut d, mut s, mut o, demo, keys ?? "")
+    }
+}
+
+fn reasons(e: str) -> str {
+    let out: str = ""
+    for at in items(field(e, "details")) { let d = field(e, "details")[at.a..at.b]; out.push("${word(d, "reason")} ${field(d, "metadata")} ") }
+    for at in items(field(e, "errors")) { out.push("${word(field(e, "errors")[at.a..at.b], "reason")} ") }
+    out
+}
+
+/// Say how Google answers, in numbers only: no names, no words from any mail.
+fn check_google() needs { Wire, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Stdio } {
+    let s = Session {}
+    revive(mut s, home())
+    let token = match s.token() { .Ok(t) => t, .Err(f) => { let _ = try std.sys.Stdio.write_out("token: ${f.say()}\n"); return } }
+    let l = Wire.call(Req { url: "${API}/threads?fields=threads(id,historyId),nextPageToken&labelIds=INBOX&maxResults=500", bearer: token.clone() })
+    let _ = try std.sys.Stdio.write_out("list: status ${l.status}, ${l.body.len} bytes\n")
+    let e = field(l.body, "error")
+    if e.len > 0 { let _ = try std.sys.Stdio.write_out("  ${word(e, "message")}\n  ${word(e, "status")}\n  ${reasons(e)}\n") }
+    for what in ["profile", "labels", "threads?maxResults=1&fields=resultSizeEstimate", "messages?maxResults=1&fields=resultSizeEstimate", "settings/sendAs"] {
+        let r = Wire.call(Req { url: "${API}/${what}", bearer: token.clone() })
+        let _ = try std.sys.Stdio.write_out("${what}: ${r.status}\n")
+    }
+    let .Ok(page) = list_page(token, "labelIds=INBOX&maxResults=500", "") else { return }
+    let ids = [n.0 for n in page.0]
+    let _ = try std.sys.Stdio.write_out("threads: ${ids.len()}\n")
+    let few = ids.view_of()[0..std.num.min(50, ids.len())]
+    let r = Wire.call(Req { method: "POST", url: BATCH, bearer: token.clone(), kind: "multipart/mixed; boundary=bloodhuman", body: batch_body(few) })
+    let _ = try std.sys.Stdio.write_out("batch: status ${r.status}, ${r.body.len} bytes\n")
+    for p in batch_parts(r.body) {
+        let kept = summary(p.1, Rules {}, false)
+        let _ = try std.sys.Stdio.write_out("  ${p.0} ${p.1.len} bytes, messages ${items(field(p.1, "messages")).len()}, ${if kept is .Some(t) { "flags ${t.flags}" } else { "dropped" }}${if p.0 != 200 { " ${word(field(p.1, "error"), "message")}" } else { "" }}\n")
     }
 }
 

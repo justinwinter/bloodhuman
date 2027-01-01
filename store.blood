@@ -9,6 +9,8 @@ pub const WOKE: u16 = 16u16
 /// A newsletter, and a notice from a machine.
 pub const NEWS: u16 = 32u16
 pub const ROBOT: u16 = 64u16
+/// One message with the thread's own id, which Gmail gives out at half the price of a thread.
+pub const SOLO: u16 = 128u16
 
 /// One thread. Its sender, address, subject and snippet sit back to back in `Store.text` at `at`.
 @derive(Copy, Eq)

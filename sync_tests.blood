@@ -55,12 +55,12 @@ test "changes go first, then the inbox, and only what changed is fetched" {
         provide { std.tasks.PoolTasks } {
             scope {
                 let t = fork { keep_inbox(Session { refresh: "r" }, jobs, news, "/nowhere", first_splits()) }
-                for _ in 0..400 { if news.len() >= 6 { break }; let _ = try std.tasks.sleep(std.time.millis(5)) }
+                for _ in 0..400 { if news.len() >= 7 { break }; let _ = try std.tasks.sleep(std.time.millis(5)) }
                 std.sync.Channel.close(jobs)
                 std.tasks.Task.join_ok(move t)
             }
         }
-        assert names(news) == "hello me@x.co\nsettled 26\nreverted 43\ninbox 2 true\nfresh 1\nsynced\n"
+        assert names(news) == "hello me@x.co\nsettled 26\nreverted 43\ninbox 2 true\nfresh 1\nother\nsynced\n"
     }
 }
 

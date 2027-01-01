@@ -215,6 +215,7 @@ fn empty(mut out: Vec<Scene>, s: State) {
         }
     } else if s.searching() { ("Nothing here", ["Press Enter in the search to look through all of Gmail."]) }
     else if s.busy && s.store.rows.len() == 0 { ("Loading your mail", []) }
+    else if s.store.rows.len() == 0 && s.trouble.len > 0 { ("No mail yet", [s.trouble.clone()]) }
     else { ("You've hit zero", ["Nothing left in this tab."]) }
     let w = s.edge() - RAIL
     let c = tile(5, area(RAIL + 20.0, s.h * 0.42, w - 40.0, 150.0), PAPER)
@@ -522,7 +523,7 @@ fn side(mut out: Vec<Scene>, s: State) {
         }
         if y == 288.0 { side_line(mut out, mut id, bit, y, [run("Nothing else yet", plain(FAINT, 14u8))], .None) }
     }
-    let state: str = if s.pending.len() > 0 && !s.linked { "${s.pending.len()} changes waiting" } else if s.busy { "Checking mail" } else { s.me.clone() }
+    let state: str = if s.pending.len() > 0 && !s.linked { "${s.pending.len()} changes waiting" } else if s.left > 0 { "Loading older mail, ${s.left} to go" } else if s.busy { "Checking mail" } else { s.me.clone() }
     side_line(mut out, mut id, bit, s.h - 32.0, [run(state, semi(INK, 14u8))], if s.pair { .Some(.Do(.Swap)) } else { .None })
 }
 

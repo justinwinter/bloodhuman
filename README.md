@@ -4,8 +4,8 @@ A tiny, keyboard-first Gmail and Google Calendar app for the Mac. The screens, k
 
 | Same Mac, same day | BloodHuman | Superhuman |
 |---|---|---|
-| App on disk | @SIZE@ | 310 MB |
-| Memory in use | @RAM@ | 1,522 MB |
+| App on disk | 0.77 MB | 310 MB |
+| Memory in use | 33 MB | 1,520 MB |
 | Processes | 1 | 9 |
 
 How these were measured, and what they do not show, is in [RESULTS.md](RESULTS.md).

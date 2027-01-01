@@ -50,7 +50,7 @@ pub fn State.answer_demo(mut s: State) {
     let jobs = std.mem.take(mut s.person_jobs)
     for job in move jobs {
         match move job {
-            .Open { id } => {
+            .Open { id, .. } => {
                 let letters: Vec<Letter> = []
                 let .Some(at) = s.store.find(id) else { continue }
                 let r = s.store.rows[at]

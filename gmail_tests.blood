@@ -5,7 +5,7 @@ layer Wire.Fake: Wire {
     fn call(req: Req) -> Resp {
         if req.bearer != "good" { return Resp { status: 401 } }
         if req.url.contains("/batch/") {
-            return Resp { status: 200, body: "--batch_x\r\nContent-Type: application/http\r\n\r\nHTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"id\":\"1a\",\"historyId\":\"77\",\"messages\":[{\"id\":\"1a\",\"labelIds\":[\"INBOX\",\"UNREAD\"],\"snippet\":\"Lunch &amp; learn\",\"internalDate\":\"1700000000000\",\"payload\":{\"headers\":[{\"name\":\"From\",\"value\":\"Ada <ada@x.co>\"},{\"name\":\"SUBJECT\",\"value\":\"Hi\"}]}},{\"id\":\"1b\",\"labelIds\":[\"SENT\"],\"snippet\":\"ok\",\"internalDate\":\"1700000100000\",\"payload\":{\"headers\":[{\"name\":\"From\",\"value\":\"Me <me@x.co>\"}]}}]}\r\n--batch_x\r\nContent-Type: application/http\r\n\r\nHTTP/1.1 429 Too Many Requests\r\n\r\n{}\r\n--batch_x--\r\n" }
+            return Resp { status: 200, body: "\r\n--batch_x\r\nContent-Type: application/http\r\n\r\nHTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"id\":\"1a\",\"historyId\":\"77\",\"messages\":[{\"id\":\"1a\",\"labelIds\":[\"INBOX\",\"UNREAD\"],\"snippet\":\"Lunch &amp; learn\",\"internalDate\":\"1700000000000\",\"payload\":{\"headers\":[{\"name\":\"From\",\"value\":\"Ada <ada@x.co>\"},{\"name\":\"SUBJECT\",\"value\":\"Hi\"}]}},{\"id\":\"1b\",\"labelIds\":[\"SENT\"],\"snippet\":\"ok\",\"internalDate\":\"1700000100000\",\"payload\":{\"headers\":[{\"name\":\"From\",\"value\":\"Me <me@x.co>\"}]}}]}\r\n--batch_x\r\nContent-Type: application/http\r\n\r\nHTTP/1.1 429 Too Many Requests\r\n\r\n{}\r\n--batch_x--\r\n" }
         }
         if req.url.contains("format=full") {
             return Resp { status: 200, body: "{\"id\":\"1a\",\"messages\":[{\"id\":\"1a\",\"payload\":{\"mimeType\":\"multipart/mixed\",\"headers\":[{\"name\":\"From\",\"value\":\"Ada <ada@x.co>\"},{\"name\":\"Message-ID\",\"value\":\"<m@x>\"}],\"parts\":[{\"mimeType\":\"text/html\",\"body\":{\"data\":\"PHA-SGk8L3A-\"}},{\"mimeType\":\"application/pdf\",\"filename\":\"deck.pdf\",\"body\":{\"size\":9}}]}}]}" }
@@ -39,7 +39,7 @@ test "a batch of threads" {
 
 test "opening a thread decodes the body and lists files" {
     provide { Wire.Fake } {
-        let .Ok(got) = open_thread("good", 0x1a) else { assert false; return }
+        let .Ok(got) = open_thread("good", 0x1a, false) else { assert false; return }
         assert got[0].text == "Hi" && got[0].files[0].name == "deck.pdf" && got[0].message_id == "<m@x>"
     }
 }
