@@ -1,7 +1,4 @@
-<p align="center">
-  <a href="docs/bloodhuman.mp4"><img src="docs/bloodhuman.webp" width="900" alt="The BloodHuman launch video: 310 MB becomes 0.8 MB, then the app is driven from the keyboard"></a>
-</p>
-<p align="center"><sub><a href="docs/bloodhuman.mp4">Watch it with sound</a>. It's 32 seconds and the sound is half of it.</sub></p>
+https://github.com/user-attachments/assets/11aee65c-c5ef-46f2-8f6d-0f54b0fad003
 
 # BloodHuman
 
@@ -10,26 +7,6 @@
 I use a very good email app. One day I looked at what it was doing to my laptop: 310 MB on disk, 1.5 GB of memory and a $40 a month plan, to show me a list of emails. So over the holidays I had Claude rebuild the part I use, in [Blood](https://blood-lang.org).
 
 I'm not a software engineer. This got out of hand.
-
-<table>
-<tr>
-<td width="340"><a href="https://iamjustinwinter.com/"><img src="docs/justin.jpg" width="320" alt="Justin Winter, looking very pleased about a 0.8 MB email app"></a></td>
-<td>
-
-### Hi, it's me. I'm the guy.
-
-Yes, I made the photo this big on purpose. I'm Justin Winter. I build small things on the side and write about all of them.
-
-**[iamjustinwinter.com](https://iamjustinwinter.com/)** is where everything lives.<br>
-**[The Compositor](https://join.thecompositor.co/)** is where I write about it, regularly. Go subscribe.
-
-[X](https://x.com/jcwinter) · [LinkedIn](https://www.linkedin.com/in/justincwinter) · [Threads](https://www.threads.com/@jcwinter) · [Instagram](https://www.instagram.com/jcwinter/) · [Substack](https://substack.com/@justinwinter2) · [GitHub](https://github.com/justinwinter)
-
-If this made you smile, hit the star. I will be checking the number far too often.
-
-</td>
-</tr>
-</table>
 
 ## The short version, in pictures
 
@@ -56,11 +33,7 @@ If this made you smile, hit the star. I will be checking the number far too ofte
 <img src="docs/anything.jpg" width="900" alt="The command box open over the inbox">
 <img src="docs/week.jpg" width="900" alt="The calendar week">
 
-**Then I checked the memory.** Same Mac, same inbox, same minute.
-
-<img src="docs/memory.jpg" width="900" alt="Memory in use: Superhuman 1,520 MB, BloodHuman 33 MB">
-
-**And the keys.** 1.4 ms of work per key press. Theirs does 21.
+**Then I timed the keys.** 1.4 ms of work per key press. Theirs does 21.
 
 <img src="docs/fast.jpg" width="900" alt="1.4 ms from key press to drawn mail. Superhuman: 21 ms">
 
@@ -168,4 +141,23 @@ The look and the keyboard flow follow Superhuman, which made them famous. No cod
 
 Made by Open Hearth Labs LLC. Apache-2.0.
 
-Words, opinions and the large photo: [Justin Winter](https://iamjustinwinter.com/). More of this at [The Compositor](https://join.thecompositor.co/).
+## Who did this
+
+<table>
+<tr>
+<td width="200"><a href="https://iamjustinwinter.com/"><img src="docs/justin.jpg" width="180" alt="Justin Winter"></a></td>
+<td>
+
+Hi, I'm [Justin Winter](https://iamjustinwinter.com/). I build small things on the side and write about all of them.
+
+**[Come say hi on X, @jcwinter](https://x.com/jcwinter).** That's where this is all happening. Tell me what broke.
+
+**[The Compositor](https://join.thecompositor.co/)** is where I write about it, regularly. Go subscribe.
+
+[iamjustinwinter.com](https://iamjustinwinter.com/) · [LinkedIn](https://www.linkedin.com/in/justincwinter) · [Threads](https://www.threads.com/@jcwinter) · [Instagram](https://www.instagram.com/jcwinter/) · [Substack](https://substack.com/@justinwinter2)
+
+If this made you smile, hit the star. I will be checking the number far too often.
+
+</td>
+</tr>
+</table>
