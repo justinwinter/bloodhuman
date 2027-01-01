@@ -9,14 +9,14 @@
 | Memory footprint, a mail with layout open | about 71 MB with the Mac's own WebKit helpers, about 45 MB a minute after going back | not measured |
 | Processor time, inbox open and idle | 0.11 s in 30 s | not measured |
 | Mail kept on disk | 0.65 MB for 2,000 conversations | about 2 GB, and it keeps far more |
-| Key press to drawn mail | about 1.3 ms in our own code, made-up mail | not measured |
+| Next mail in the list, work per key press, median | 1.4 ms (slowest 2.9), made-up mail | 21 ms (slowest 28), real mail |
 
 Footprint is what macOS `footprint` reports, the number Activity Monitor shows as Memory.
 
 ## What this does not show
 
 - Superhuman does much more: AI, teams, more accounts, full offline mail. Some of its memory pays for that.
-- The key press time stops when BloodHuman has drawn the picture. The screen adds up to one refresh. We have no fair number for Superhuman, so we give none.
+- The key press numbers are the work each app does in its own code. For BloodHuman that runs until the picture is drawn. For Superhuman it runs until its handlers are done, before the browser draws: with that, 25 ms. The screen adds up to one refresh to both. Superhuman's keys were sent through Chrome's own test interface, 37 presses, which may add a few ms.
 - The rows for a mail with layout and for key presses come from the made-up mailbox (`--demo`, `--time`), not from real mail.
 - One Mac, one day, one inbox.
 
